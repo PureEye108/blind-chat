@@ -1,0 +1,65 @@
+# Builds the Blind Chat desktop apps for Windows, macOS (Apple Silicon + Intel) and Linux,
+# and publishes them on the repository's Releases page. It runs on every push that changes
+# the app, or from the Actions tab ("Run workflow").
+name: Desktop apps
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["web/**", "crates/**", "apps/tauri/**", ".github/workflows/desktop.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+          - platform: macos-latest          # Apple Silicon
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-latest          # Intel Macs
+            args: "--target x86_64-apple-darwin"
+          - platform: ubuntu-22.04
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build libraries
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the web app (Rust crypto to WebAssembly)
+        shell: bash
+        run: |
+          cargo install wasm-pack --locked
+          bash web/build.sh
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Optional, for apps that open without warnings (see apps/tauri/README.md):
+          # APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
+        with:
+          projectPath: apps/tauri
+          tauriScript: npx --yes @tauri-apps/cli@2
+          tagName: desktop-v__VERSION__
+          releaseName: "Blind Chat desktop v__VERSION__"
+          releaseBody: "Download the file for your computer: .msi or -setup.exe for Windows, .dmg for Mac (aarch64 = Apple Silicon, x64 = Intel), .AppImage / .deb / .rpm for Linux."
+          releaseDraft: false
+          args: ${{ matrix.args }}
