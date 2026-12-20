@@ -1,0 +1,55 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Blind Chat",
+  "version": "1.0.0",
+  "identifier": "org.blindchat.desktop",
+  "build": {
+    "frontendDist": "../../../web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Blind Chat",
+        "width": 420,
+        "height": 820,
+        "minWidth": 360,
+        "minHeight": 560,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://blindchat.org wss://blindchat.org https://*.workers.dev wss://*.workers.dev stun: turn:; base-uri 'none'; object-src 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "SocialNetworking",
+    "shortDescription": "Confidential text-only chat with strangers",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "publisher": "Blind Chat",
+    "copyright": "\u00a9 2026 Blind Chat",
+    "homepage": "https://blindchat.org",
+    "longDescription": "Talk to a stranger, say how you feel, then it disappears. No phone, no photos, nothing kept. End-to-end encrypted text chat for adults.",
+    "linux": {
+      "deb": {
+        "section": "net"
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

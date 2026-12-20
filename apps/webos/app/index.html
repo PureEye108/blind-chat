@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Blind Chat</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html,body{margin:0;height:100%;background:#0c0d0f;color:#ece8e1;font:32px/1.4 sans-serif}
+  .c{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;text-align:center}
+  img{width:160px;height:160px} .m{color:#9a9890;font-size:26px}
+</style></head>
+<body><div class="c">
+  <img src="icon-130.png" alt="">
+  <div>Opening Blind Chat…</div>
+  <div class="m" id="m">Needs an internet connection.</div>
+</div>
+<script>
+  // The TV app is a window onto https://blindchat.org, so it always runs the latest, tested version.
+  var url = "https://blindchat.org/?source=webos";
+  function go() { window.location.replace(url); }
+  if (navigator.onLine === false) {
+    document.getElementById("m").textContent = "No internet connection. It will open when you're back online.";
+    window.addEventListener("online", go);
+  } else { go(); }
+</script>
+</body></html>

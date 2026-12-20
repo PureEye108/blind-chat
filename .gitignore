@@ -1,0 +1,32 @@
+# Build output
+target/
+build/
+.gradle/
+node_modules/
+web/pkg/
+web/dist/
+release/
+store/raw/
+tests/shots/
+
+# Private: never upload these
+apps/android/keys/
+apps/android/local.properties
+.dev.vars
+server/.dev.vars
+server/.wrangler/
+apps/tauri/src-tauri/gen/
+*.jks
+*.keystore
+*.pem
+.env
+.env.*
+
+# Personal notes and campaign material (not part of the app)
+AG campain/
+plan.txt
+
+# System files
+.DS_Store
+Thumbs.db
+desktop.ini

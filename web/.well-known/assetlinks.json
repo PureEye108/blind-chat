@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "org.blindchat.app",
+      "sha256_cert_fingerprints": [
+        "5E:6C:3D:F0:C2:B2:5C:B6:F9:29:D5:C2:DA:70:F5:74:87:7E:23:F0:01:B6:21:60:FF:00:C9:FD:A6:05:2D:1F"
+      ]
+    }
+  }
+]

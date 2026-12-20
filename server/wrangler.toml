@@ -1,0 +1,31 @@
+name = "blind-chat"
+main = "build/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[build]
+command = "worker-build --release"
+
+[assets]
+directory = "../web/dist"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/ws/*"]
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Lobby"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "blind-chat"
+database_id = "960e9489-d750-4466-8ad8-59fbb3c662e2"
+migrations_dir = "migrations"
+
+[vars]
+TURN_KEY_ID = ""
+# Secrets (set with `wrangler secret put`): SERVER_SECRET, and optionally TURN_KEY_TOKEN

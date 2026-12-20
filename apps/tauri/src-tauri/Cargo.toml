@@ -1,0 +1,23 @@
+[package]
+name = "blind-chat-app"
+version = "1.0.0"
+edition = "2021"
+description = "Blind Chat desktop and mobile app (Tauri 2 shell around the web app)."
+
+[lib]
+name = "blind_chat_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]

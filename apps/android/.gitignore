@@ -1,0 +1,6 @@
+build/
+app/build/
+.gradle/
+local.properties
+keys/upload-key.jks
+keys/upload-key.properties

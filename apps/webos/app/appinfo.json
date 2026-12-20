@@ -1,0 +1,14 @@
+{
+  "id": "org.blindchat.tv",
+  "version": "1.0.0",
+  "vendor": "Blind Chat",
+  "type": "web",
+  "main": "index.html",
+  "title": "Blind Chat",
+  "icon": "icon-80.png",
+  "largeIcon": "icon-130.png",
+  "bgColor": "#0c0d0f",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": false,
+  "requiredACG": []
+}

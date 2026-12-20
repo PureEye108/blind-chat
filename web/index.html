@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0c0d0f">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Blind Chat</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<canvas id="bg" aria-hidden="true"></canvas>
+<svg class="sprite" width="0" height="0" aria-hidden="true">
+  <defs>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2 3.5 5.2v6.1c0 5.2 3.6 9.6 8.5 10.7 4.9-1.1 8.5-5.5 8.5-10.7V5.2L12 2Z" fill="currentColor"/><circle cx="12" cy="10.2" r="2.3" fill="var(--ink)"/><path d="M11 11.6h2l.7 4.6h-3.4l.7-4.6Z" fill="var(--ink)"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><path d="M7 10V7.5a5 5 0 0 1 10 0V10" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><rect x="4" y="10" width="16" height="12" rx="2.5" fill="currentColor"/><circle cx="12" cy="15.3" r="1.7" fill="var(--ink)"/><path d="M11.2 16h1.6v2.6h-1.6z" fill="var(--ink)"/></symbol>
+    <symbol id="i-unlock" viewBox="0 0 24 24"><path d="M7 10V7.5a5 5 0 0 1 9.6-2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><rect x="4" y="10" width="16" height="12" rx="2.5" fill="currentColor"/><circle cx="12" cy="15.3" r="1.7" fill="var(--ink)"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M11.6 12H21m-3 0v3.2M15 12v2.4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+    <symbol id="i-id" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8.5" cy="11" r="2.2" fill="currentColor"/><path d="M5.3 16.2c.6-1.8 1.8-2.6 3.2-2.6s2.6.8 3.2 2.6M14 10h4.5M14 13.5h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.9M4 13a8 8 0 0 0 14.3 4.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M4 3.5v4h4M20 20.5v-4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-9.6-9.3C.9 8.2 3 4.5 6.6 4.5c2.1 0 3.6 1.2 4.4 2.6.8-1.4 2.3-2.6 4.4-2.6 3.6 0 5.7 3.7 4.2 7.2C19.5 16.4 12 21 12 21Z" fill="currentColor"/></symbol>
+    <symbol id="i-chain" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  </defs>
+</svg>
+<div id="app" class="app">
+
+  <!-- ============ WELCOME ============ -->
+  <section class="screen" id="s-welcome" data-screen>
+    <div class="welcome">
+      <div class="vault" aria-hidden="true">
+      <svg class="vault-ring" viewBox="0 0 200 200">
+        <defs><path id="ring-a" d="M100,100 m-84,0 a84,84 0 1,1 168,0 a84,84 0 1,1 -168,0"/><path id="ring-b" d="M100,100 m-68,0 a68,68 0 1,1 136,0 a68,68 0 1,1 -136,0"/></defs>
+        <circle cx="100" cy="100" r="95" class="ring-line"/>
+        <circle cx="100" cy="100" r="58" class="ring-line"/>
+        <text class="ring-bits a"><textPath href="#ring-a" data-bits="a">01101001 11010010 00101101 10010110 01011010 11100101 00110110 10101001</textPath></text>
+        <text class="ring-bits b"><textPath href="#ring-b" data-bits="b">7F3A 9C1E 04BD E2A7 5D08 C3F1 6B9E</textPath></text>
+      </svg>
+      <svg class="vault-lock"><use href="#i-lock"/></svg>
+    </div>
+      <div class="brand">
+        <svg class="brand-mark" aria-hidden="true"><use href="#i-shield"/></svg>
+        <h1>Blind<span class="redact">Chat</span></h1>
+      </div>
+      <p class="lede">Talk to a stranger. Text only. Nobody keeps the words — not even us.</p>
+      <ul class="facts">
+        <li><b>No email, no phone, no photos.</b> Just a username and a password.</li>
+        <li><b>End-to-end encrypted.</b> Keys are made on your device for each chat and destroyed after. Messages go straight from your device to theirs.</li>
+        <li><b>Gone when you leave.</b> Nothing is saved, on our side or yours.</li>
+      </ul>
+      <div class="stack">
+        <button class="btn primary" data-go="signup">Create an account</button>
+        <button class="btn ghost" data-go="login">I have an account</button>
+      </div>
+      <p class="fine"><span class="badge-18">18+</span> Only for adults. Be kind, stay anonymous.</p>
+      <p class="fine"><a href="#" data-go="about">About · Contact · Custom software</a></p>
+    </div>
+  </section>
+
+  <!-- ============ SIGN UP ============ -->
+  <section class="screen" id="s-signup" data-screen hidden>
+    <header class="bar"><button class="icon-btn" data-go="welcome" aria-label="Back">←</button><h2>Create an account</h2></header>
+    <form class="form" id="f-signup" autocomplete="off" novalidate>
+      <label>Username
+        <input name="username" required minlength="3" maxlength="20" autocapitalize="none" autocomplete="username" spellcheck="false" placeholder="3–20 letters, numbers or _">
+      </label>
+      <p class="hint">Don't use your real name or anything people could look up.</p>
+      <label>Password
+        <input name="password" type="password" required autocomplete="new-password">
+      </label>
+      <label>Password again
+        <input name="password2" type="password" required autocomplete="new-password">
+      </label>
+      <label>Year of birth
+        <input name="birth" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="e.g. 1990" autocomplete="off">
+      </label>
+      <p class="hint">Only used to check you're 18 or older. It isn't stored.</p>
+      <div class="callout warn">
+        <b>There is no password reset.</b> We don't keep an email or phone number, so if you forget your password the account is gone. Write it down somewhere safe.
+      </div>
+      <label class="check"><input type="checkbox" name="agree" required>
+        <span>I'm 18 or older. I'll be respectful, I won't share anything that identifies me or anyone else, and I accept the <a href="#" data-go="rules">rules</a>, the <a href="/terms" target="_blank">terms</a> and the <a href="/privacy" target="_blank">privacy policy</a>.</span>
+      </label>
+      <p class="error" role="alert" data-error></p>
+      <button class="btn primary" type="submit">Create account</button>
+    </form>
+  </section>
+
+  <!-- ============ LOG IN ============ -->
+  <section class="screen" id="s-login" data-screen hidden>
+    <header class="bar"><button class="icon-btn" data-go="welcome" aria-label="Back">←</button><h2>Log in</h2></header>
+    <form class="form" id="f-login" autocomplete="off" novalidate>
+      <label>Username
+        <input name="username" required autocapitalize="none" autocomplete="username" spellcheck="false">
+      </label>
+      <label>Password
+        <input name="password" type="password" required autocomplete="current-password">
+      </label>
+      <p class="hint">Your password never leaves this device. It's turned into a key here and the key proves who you are.</p>
+      <p class="error" role="alert" data-error></p>
+      <button class="btn primary" type="submit">Log in</button>
+    </form>
+  </section>
+
+  <!-- ============ HOME ============ -->
+  <section class="screen" id="s-home" data-screen hidden>
+    <header class="bar home-bar">
+      <div class="brand small"><svg class="brand-mark" aria-hidden="true"><use href="#i-shield"/></svg><span>Blind<span class="redact">Chat</span></span></div>
+      <button class="icon-btn" data-go="settings" aria-label="Settings">⚙</button>
+    </header>
+    <div class="home">
+      <div class="hello-row">
+        <button class="avatar-btn" data-go="avatar" aria-label="Change your avatar" data-my-avatar></button>
+        <div>
+          <p class="hello">Signed in as <b data-username></b></p>
+          <button class="link-btn small" data-go="avatar">Change your look →</button>
+        </div>
+      </div>
+      <button class="mode-card" data-start="talk">
+        <span class="mode-kicker">Mode 1</span>
+        <span class="mode-title">Talk</span>
+        <span class="mode-desc">A random stranger. Any topic. Say what's on your mind.</span>
+        <span class="mode-go">Find someone →</span>
+      </button>
+      <section class="around" aria-label="People waiting in Talk">
+        <div class="around-head">
+          <span class="mode-kicker">Waiting in Talk now</span>
+          <span class="muted small" data-around-count></span>
+        </div>
+        <div class="around-list" data-around></div>
+        <button class="link-btn small" data-go="settings">Your languages: <span data-my-langs>—</span> · change</button>
+      </section>
+      <button class="mode-card date" data-start="date">
+        <span class="mode-kicker">Mode 2</span>
+        <span class="mode-title">Date <svg class="heart" aria-hidden="true"><use href="#i-heart"/></svg></span>
+        <span class="mode-desc">Someone who's looking for someone like you. Words first, faces never.</span>
+        <span class="mode-go">Find a match →</span>
+      </button>
+      <div class="id-card">
+        <div class="id-head">
+          <svg class="ico"><use href="#i-id"/></svg>
+          <span class="mode-kicker">Mode 3 · Private line</span>
+          <span class="listen" data-listen>offline</span>
+        </div>
+        <p class="id-label">Your Chat ID</p>
+        <div class="id-row">
+          <b class="id-value mono" data-chat-id>····-····</b>
+          <button class="icon-btn small" data-action="copy-id" aria-label="Copy Chat ID"><svg class="ico"><use href="#i-copy"/></svg></button>
+          <button class="icon-btn small" data-action="rotate-id" aria-label="Change Chat ID"><svg class="ico"><use href="#i-refresh"/></svg></button>
+        </div>
+        <p class="muted small">Give it only to people you want to hear from. Your username stays secret. Change the ID any time to cut everyone off.</p>
+        <form class="find-id" data-find-id autocomplete="off">
+          <label for="find-id-input" class="sr">Their Chat ID</label>
+          <input id="find-id-input" class="mono" name="id" placeholder="XXXX-XXXX" maxlength="9" autocapitalize="characters" spellcheck="false" inputmode="text">
+          <button class="btn primary" type="submit">Connect</button>
+        </form>
+      </div>
+      <section class="id-card contacts-card" aria-label="Saved contacts">
+        <div class="id-head">
+          <svg class="ico"><use href="#i-key"/></svg>
+          <span class="mode-kicker">Saved contacts</span>
+          <span class="listen" data-contacts-sync></span>
+        </div>
+        <ol class="contact-list" data-contacts></ol>
+        <div data-recent-wrap hidden>
+          <p class="id-label">Recent private lines</p>
+          <ol class="contact-list" data-recent></ol>
+        </div>
+        <p class="muted small">Only you can see this list. It's locked with your password before it's backed up, so it follows you to any device and we can't read it. In a chat, tap <b>☆ Keep in touch</b>: if you both agree, you'll be saved in each other's contacts.</p>
+      </section>
+      <button class="link-btn" data-go="profile">Edit date profile <span data-profile-summary class="muted"></span></button>
+
+      <div class="toggle-row">
+        <div>
+          <b>Prefer people near me</b>
+          <p class="muted">Uses a rough area of about 150 km. Your exact location never leaves this device, and the other person only sees "nearby".</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="opt-area"><span></span></label>
+      </div>
+      <p class="muted small" data-area-status></p>
+    </div>
+  </section>
+
+  <!-- ============ DATE PROFILE ============ -->
+  <section class="screen" id="s-profile" data-screen hidden>
+    <header class="bar"><button class="icon-btn" data-go="home" aria-label="Back">←</button><h2>Date profile</h2></header>
+    <form class="form" id="f-profile">
+      <fieldset>
+        <legend>I am</legend>
+        <div class="chips" data-radio="gender">
+          <label><input type="radio" name="gender" value="woman"><span>A woman</span></label>
+          <label><input type="radio" name="gender" value="man"><span>A man</span></label>
+          <label><input type="radio" name="gender" value="nonbinary"><span>Non-binary</span></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>I'd like to meet</legend>
+        <div class="chips">
+          <label><input type="checkbox" name="seek" value="woman"><span>Women</span></label>
+          <label><input type="checkbox" name="seek" value="man"><span>Men</span></label>
+          <label><input type="checkbox" name="seek" value="nonbinary"><span>Non-binary people</span></label>
+        </div>
+      </fieldset>
+      <label>My age
+        <input name="age" type="number" min="18" max="99" inputmode="numeric" placeholder="18–99">
+      </label>
+      <label>A few words about me <span class="muted">(optional)</span>
+        <textarea name="about" maxlength="200" rows="3" placeholder="Night owl, bad at cooking, good at listening."></textarea>
+      </label>
+      <p class="hint">Saved only on this device. Your age and these words go — encrypted — only to the person you're matched with. Who you are and who you want to meet is used for matching and forgotten when you stop searching.</p>
+      <p class="error" role="alert" data-error></p>
+      <button class="btn primary" type="submit">Save</button>
+    </form>
+  </section>
+
+  <!-- ============ SEARCHING ============ -->
+  <section class="screen" id="s-search" data-screen hidden>
+    <div class="searching">
+      <div class="vault spin" aria-hidden="true">
+      <svg class="vault-ring" viewBox="0 0 200 200">
+        <defs><path id="ring-c" d="M100,100 m-84,0 a84,84 0 1,1 168,0 a84,84 0 1,1 -168,0"/><path id="ring-d" d="M100,100 m-68,0 a68,68 0 1,1 136,0 a68,68 0 1,1 -136,0"/></defs>
+        <circle cx="100" cy="100" r="95" class="ring-line"/>
+        <circle cx="100" cy="100" r="58" class="ring-line"/>
+        <text class="ring-bits a"><textPath href="#ring-c" data-bits="a">01101001 11010010 00101101 10010110 01011010 11100101 00110110 10101001</textPath></text>
+        <text class="ring-bits b"><textPath href="#ring-d" data-bits="b">7F3A 9C1E 04BD E2A7 5D08 C3F1 6B9E</textPath></text>
+      </svg>
+      <svg class="vault-lock"><use href="#i-lock"/></svg>
+    </div>
+      <h2 data-search-title>Looking for someone…</h2>
+      <p class="muted" data-search-status>Connecting</p>
+      <button class="btn ghost" data-action="cancel-search">Cancel</button>
+    </div>
+  </section>
+
+  <!-- ============ CHAT ============ -->
+  <section class="screen chat-screen" id="s-chat" data-screen hidden>
+    <header class="chat-head">
+      <button class="icon-btn" data-action="end" aria-label="End chat">✕</button>
+      <span class="peer-av" data-peer-avatar></span>
+      <div class="who">
+        <b data-peer-name>Stranger</b>
+        <span class="link-state" data-link-state>Connecting…</span>
+      </div>
+      <button class="icon-btn flag" data-action="report" aria-label="Report">⚑</button>
+    </header>
+    <button class="seal" data-action="safety">
+      <svg class="ico lock" aria-hidden="true"><use href="#i-lock"/></svg>
+      <span>End-to-end encrypted · code <b class="mono" data-safety>···· ···· ····</b></span>
+      <span class="seal-chain" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    </button>
+    <div class="lockchain" data-lockchain aria-live="polite">
+      <div class="lc-title mono" data-lc-title>ESTABLISHING SECRET CHANNEL</div>
+      <ol class="lc-chain">
+        <li class="lc-block" data-step="0"><svg class="ico"><use href="#i-key"/></svg><span class="lc-k">Your one-time key</span><code data-lc-val>················</code><span class="lc-algo">X25519</span></li>
+        <li class="lc-link" aria-hidden="true"><svg class="ico"><use href="#i-chain"/></svg></li>
+        <li class="lc-block" data-step="1"><svg class="ico"><use href="#i-key"/></svg><span class="lc-k">Their one-time key</span><code data-lc-val>················</code><span class="lc-algo">X25519</span></li>
+        <li class="lc-link" aria-hidden="true"><svg class="ico"><use href="#i-chain"/></svg></li>
+        <li class="lc-block" data-step="2"><svg class="ico"><use href="#i-chain"/></svg><span class="lc-k">Shared secret → session keys</span><code data-lc-val>················</code><span class="lc-algo">HKDF-SHA256</span></li>
+        <li class="lc-link" aria-hidden="true"><svg class="ico"><use href="#i-chain"/></svg></li>
+        <li class="lc-block" data-step="3"><svg class="ico lc-lock"><use href="#i-unlock"/></svg><span class="lc-k">Channel</span><code data-lc-val>OPEN</code><span class="lc-algo">ChaCha20-Poly1305</span></li>
+      </ol>
+    </div>
+    <div class="peer-card" data-peer-card hidden></div>
+    <ol class="log" data-log aria-live="polite"></ol>
+    <div class="typing" data-typing hidden>Stranger is typing…</div>
+    <div class="ended" data-ended hidden>
+      <p data-ended-text>Stranger left the chat.</p>
+      <div class="row">
+        <button class="btn primary" data-action="next">Find someone new</button>
+        <button class="btn ghost" data-action="home">Home</button>
+      </div>
+    </div>
+    <form class="composer" data-composer>
+      <textarea data-input rows="1" maxlength="1000" placeholder="Type a message" autocomplete="off" autocorrect="on" spellcheck="true" disabled></textarea>
+      <button class="send" type="submit" aria-label="Send" disabled>↑</button>
+    </form>
+    <div class="chat-foot">
+      <span class="muted small" data-count></span>
+      <button class="link-btn small keep" data-action="keep">☆ Keep in touch</button>
+      <button class="link-btn small" data-action="next">Skip to next →</button>
+    </div>
+  </section>
+
+  <!-- ============ AVATAR ============ -->
+  <section class="screen" id="s-avatar" data-screen hidden>
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back">←</button><h2>Your look</h2></header>
+    <div class="avatar-edit">
+      <div class="av-preview" data-av-preview></div>
+      <p class="muted small center">A drawing, never a photo. People see it next to your random name.</p>
+      <div class="tabs" role="tablist">
+        <button class="tab" role="tab" data-av-tab="preset" aria-selected="true">Ready-made</button>
+        <button class="tab" role="tab" data-av-tab="custom" aria-selected="false">Make your own</button>
+      </div>
+      <div data-av-panel="preset" class="preset-grid"></div>
+      <div data-av-panel="custom" hidden>
+        <div class="parts" data-parts></div>
+        <button class="btn ghost" data-action="av-random">🎲 Surprise me</button>
+      </div>
+      <button class="btn primary" data-action="av-save">Save my look</button>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS ============ -->
+  <section class="screen" id="s-settings" data-screen hidden>
+    <header class="bar"><button class="icon-btn" data-go="home" aria-label="Back">←</button><h2>Settings</h2></header>
+    <div class="settings">
+      <form class="lang-box" id="f-langs">
+        <b>Languages I can chat in</b>
+        <p class="muted small">Tap in order: the first one is your main language. Shown to people next to your random name.</p>
+        <div class="chips">
+          <label><input type="checkbox" name="lang" value="en"><span>English</span></label>
+          <label><input type="checkbox" name="lang" value="vi"><span>Tiếng Việt</span></label>
+          <label><input type="checkbox" name="lang" value="th"><span>ไทย</span></label>
+          <label><input type="checkbox" name="lang" value="zh"><span>中文</span></label>
+          <label><input type="checkbox" name="lang" value="ja"><span>日本語</span></label>
+          <label><input type="checkbox" name="lang" value="ko"><span>한국어</span></label>
+          <label><input type="checkbox" name="lang" value="hi"><span>हिन्दी</span></label>
+          <label><input type="checkbox" name="lang" value="id"><span>Bahasa Indonesia</span></label>
+          <label><input type="checkbox" name="lang" value="ms"><span>Bahasa Melayu</span></label>
+          <label><input type="checkbox" name="lang" value="fil"><span>Filipino</span></label>
+          <label><input type="checkbox" name="lang" value="es"><span>Español</span></label>
+          <label><input type="checkbox" name="lang" value="fr"><span>Français</span></label>
+          <label><input type="checkbox" name="lang" value="de"><span>Deutsch</span></label>
+          <label><input type="checkbox" name="lang" value="pt"><span>Português</span></label>
+          <label><input type="checkbox" name="lang" value="it"><span>Italiano</span></label>
+          <label><input type="checkbox" name="lang" value="ru"><span>Русский</span></label>
+          <label><input type="checkbox" name="lang" value="uk"><span>Українська</span></label>
+          <label><input type="checkbox" name="lang" value="ar"><span>العربية</span></label>
+          <label><input type="checkbox" name="lang" value="tr"><span>Türkçe</span></label>
+          <label><input type="checkbox" name="lang" value="nl"><span>Nederlands</span></label>
+          <label><input type="checkbox" name="lang" value="pl"><span>Polski</span></label>
+        </div>
+      </form>
+      <div class="toggle-row">
+        <div>
+          <b>Chat across languages with translation</b>
+          <p class="muted">Lets you match with people who speak other languages. Their messages are translated <b>on this device</b>, so nothing leaves the encrypted chat. Works in Chrome and Edge on computers today; other browsers will show the original text.</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="opt-translate"><span></span></label>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <b>Hide my IP address</b>
+          <p class="muted">Direct peer-to-peer lets the other person's device see your IP address, which can show your rough location. Turn this on to pass your encrypted messages through our relay instead. We still can't read them.</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="opt-hide-ip"><span></span></label>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <b>Accept requests by Chat ID</b>
+          <p class="muted">When on, people who know your Chat ID can ask to chat with you while the app is open. You always choose to accept or decline. Turn off to be unreachable.</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="opt-allow-id"><span></span></label>
+      </div>
+      <div class="group">
+        <button class="row-btn" data-go="rules">Rules and safety tips</button>
+        <button class="row-btn" data-go="privacy">How your privacy is protected</button>
+        <button class="row-btn" data-go="about">About and contact</button>
+      </div>
+      <div class="group">
+        <button class="row-btn" data-action="logout">Log out</button>
+        <button class="row-btn danger" data-action="delete">Delete my account</button>
+      </div>
+      <p class="muted small">Blind Chat · test version</p>
+    </div>
+  </section>
+
+  <!-- ============ RULES ============ -->
+  <section class="screen" id="s-rules" data-screen hidden>
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back">←</button><h2>Rules and safety</h2></header>
+    <article class="prose">
+      <h3>The rules</h3>
+      <ol>
+        <li>You must be <b>18 or older</b>. Accounts of anyone younger are banned.</li>
+        <li>No harassment, threats, hate or bullying.</li>
+        <li>No sexual messages unless the other person clearly wants them — and never anything involving minors.</li>
+        <li>No scams, selling, spam or asking for money.</li>
+        <li>Don't share anyone's personal details.</li>
+      </ol>
+      <h3>Stay safe</h3>
+      <ul>
+        <li>Never share your full name, address, workplace, school, phone number or social media.</li>
+        <li>Nobody here needs your money, passwords or codes. Anyone who asks is scamming you.</li>
+        <li>Screenshots can't be blocked on every device. Write as if what you say could be kept.</li>
+        <li>If you decide to meet someone from Date mode: meet in a busy public place, tell a friend, and get there and back on your own.</li>
+        <li>Anything feels wrong? Tap <b>⚑</b> to report. Reporting also blocks them — you'll never be matched again.</li>
+        <li>For anything urgent or serious, email <a href="mailto:hung108phung@gmail.com?subject=Blind%20Chat%20safety%20report">hung108phung@gmail.com</a>.</li>
+      </ul>
+    </article>
+  </section>
+
+  <!-- ============ PRIVACY ============ -->
+  <section class="screen" id="s-privacy" data-screen hidden>
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back">←</button><h2>Your privacy</h2></header>
+    <article class="prose">
+      <h3>What we keep</h3>
+      <p>Your username, a public key, the date you joined, and whether you're banned. Reports you send. That's all.</p>
+      <h3>What we never have</h3>
+      <p>Your password, email, phone, birth year, photos, exact location, IP history, or any message.</p>
+      <h3>How a chat works</h3>
+      <ol>
+        <li>Our server introduces you to someone who's also waiting.</li>
+        <li>Your two devices swap one-time keys and connect directly, peer-to-peer.</li>
+        <li>Every message is encrypted on your device and can only be opened on theirs.</li>
+        <li>When the chat ends, the keys are destroyed. Nobody can read it after that.</li>
+      </ol>
+      <h3>The safety code</h3>
+      <p>Both of you see the same 12-digit code. If you want to be certain nobody is in the middle, compare it — in the chat is fine. If the codes are different, leave.</p>
+    </article>
+  </section>
+
+  <!-- ============ ABOUT ============ -->
+  <section class="screen" id="s-about" data-screen hidden>
+    <header class="bar"><button class="icon-btn" data-back aria-label="Back">←</button><h2>About</h2></header>
+    <article class="prose">
+      <h3>Who makes Blind Chat</h3>
+      <p>Blind Chat is made by an independent developer who believes private conversations should stay private.</p>
+      <p>Some things are easier to say to a stranger. I built Blind Chat so you can say them without giving away your phone number, your face or your data. Every message is locked on your device, words are never stored, and there are no ads or trackers.</p>
+      <h3>Contact</h3>
+      <p>Questions, ideas, bugs or a safety report? Email <a href="mailto:hung108phung@gmail.com?subject=Blind%20Chat">hung108phung@gmail.com</a>. Please don't include your username unless it helps solve the problem.</p>
+      <h3>Need software for your team or company?</h3>
+      <p>I build secure, private software made to measure: team chat, internal tools, websites, and web and mobile apps. Tell me what you need in a few lines and I'll reply with ideas and a plan.</p>
+      <p><a class="btn primary" href="mailto:hung108phung@gmail.com?subject=Custom%20software%20request">Email me about a project</a></p>
+      <h3>Policies</h3>
+      <p><a href="/terms" target="_blank">Terms of use</a> · <a href="/privacy" target="_blank">Privacy policy</a> · <a href="/child-safety" target="_blank">Child safety standards</a> · <a href="/delete-account" target="_blank">Delete your account</a></p>
+    </article>
+  </section>
+
+  <!-- ============ REPORT SHEET ============ -->
+  <div class="sheet-wrap" data-sheet hidden>
+    <form class="sheet" id="f-report">
+      <h3>Report this person</h3>
+      <p class="muted">They'll be blocked and our team will review it. They won't know it was you.</p>
+      <div class="chips col">
+        <label><input type="radio" name="reason" value="harassment" required><span>Harassment or threats</span></label>
+        <label><input type="radio" name="reason" value="sexual"><span>Unwanted sexual messages</span></label>
+        <label><input type="radio" name="reason" value="underage"><span>They may be under 18</span></label>
+        <label><input type="radio" name="reason" value="child_safety"><span>Child safety (grooming or abuse material)</span></label>
+        <label><input type="radio" name="reason" value="scam"><span>Scam, spam or asking for money</span></label>
+        <label><input type="radio" name="reason" value="hate"><span>Hate speech</span></label>
+        <label><input type="radio" name="reason" value="other"><span>Something else</span></label>
+      </div>
+      <textarea name="note" maxlength="500" rows="2" placeholder="What happened? (optional — don't paste their messages if they contain personal details)"></textarea>
+      <p class="error" role="alert" data-error></p>
+      <div class="row">
+        <button class="btn danger" type="submit">Report and leave</button>
+        <button class="btn ghost" type="button" data-action="block">Just block</button>
+      </div>
+      <button class="link-btn" type="button" data-action="close-sheet">Cancel</button>
+    </form>
+  </div>
+
+  <div class="sheet-wrap" data-incoming hidden>
+    <div class="sheet incoming">
+      <div class="vault small" aria-hidden="true"><svg class="vault-lock"><use href="#i-lock"/></svg></div>
+      <p class="mode-kicker">Private line · incoming request</p>
+      <h3><span class="mono" data-incoming-from>····-····</span> wants a secret chat</h3>
+      <p class="muted">Only accept if you know who this is. They can't see your username, only your Chat ID, which they already have.</p>
+      <div class="row">
+        <button class="btn primary" data-action="accept-call">Accept</button>
+        <button class="btn ghost" data-action="decline-call">Decline <span data-incoming-timer></span></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" data-toast role="status" hidden></div>
+</div>
+<noscript>Blind Chat needs JavaScript and WebAssembly.</noscript>
+</body>
+</html>
