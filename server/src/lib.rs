@@ -119,6 +119,9 @@ fn with_security(mut resp: Response, origin: Option<&str>) -> Result<Response> {
     h.set("Cache-Control", "no-store")?;
     h.set("X-Content-Type-Options", "nosniff")?;
     h.set("Referrer-Policy", "no-referrer")?;
+    h.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")?;
+    h.set("X-Frame-Options", "DENY")?;
+    h.set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")?;
     if let Some(o) = origin.filter(|o| ALLOWED_ORIGINS.contains(o)) {
         h.set("Access-Control-Allow-Origin", o)?;
         h.set("Vary", "Origin")?;
@@ -128,10 +131,104 @@ fn with_security(mut resp: Response, origin: Option<&str>) -> Result<Response> {
     Ok(resp)
 }
 
-fn bearer(req: &Request, env: &Env) -> Result<Option<String>> {
+fn bearer(req: &Request, env: &Env) -> Result<Option<(String, u64)>> {
     let Some(h) = req.headers().get("Authorization")? else { return Ok(None) };
     let token = h.strip_prefix("Bearer ").unwrap_or("");
     Ok(keys(env)?.check_session(token, now_secs()))
+}
+
+/// What the account behind a token is allowed to do right now.
+enum Standing {
+    Ok,
+    /// Deleted, or logged out everywhere since the token was made.
+    Gone,
+    Banned,
+    /// Paused automatically after a serious report, until a person reviews it.
+    Paused,
+}
+
+/// `users.banned` values: 0 = fine, 1 = banned by a reviewer, 2 = paused for review.
+const PAUSED: i64 = 2;
+const PAUSED_MSG: &str = "This account is paused while a safety report is reviewed. If you think this is a mistake, email hung108phung@gmail.com from any address and include your username.";
+
+/// Every signed-in request is checked against the account itself, so a deleted or
+/// banned account, or one that chose "log out everywhere", is cut off at once and
+/// not when its token runs out.
+async fn standing(env: &Env, user: &str, epoch: u64) -> Result<Standing> {
+    let row: Option<Value> = env
+        .d1("DB")?
+        .prepare("SELECT banned, sess_epoch FROM users WHERE username = ?1")
+        .bind(&[user.into()])?
+        .first(None)
+        .await?;
+    let Some(row) = row else { return Ok(Standing::Gone) };
+    if row.get("sess_epoch").and_then(|v| v.as_f64()).unwrap_or(0.0) as u64 != epoch {
+        return Ok(Standing::Gone);
+    }
+    match row.get("banned").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64 {
+        0 => {}
+        PAUSED => return Ok(Standing::Paused),
+        _ => return Ok(Standing::Banned),
+    }
+    Ok(Standing::Ok)
+}
+
+async fn session_epoch(env: &Env, user: &str) -> Result<u64> {
+    let e: Option<f64> = env
+        .d1("DB")?
+        .prepare("SELECT sess_epoch FROM users WHERE username = ?1")
+        .bind(&[user.into()])?
+        .first(Some("sess_epoch"))
+        .await?;
+    Ok(e.unwrap_or(0.0) as u64)
+}
+
+/// Counts one use of `kind` by `id` in the current time window and says whether it
+/// is still within `max`. Only a keyed hash is stored. Old rows are swept now and then.
+pub(crate) async fn within_limit(env: &Env, kind: &str, id: &str, max: u32, window_secs: u64) -> Result<bool> {
+    let now = now_secs();
+    let key = keys(env)?.limit_key(kind, id, now / window_secs);
+    let db = env.d1("DB")?;
+    let n: Option<f64> = db
+        .prepare(
+            "INSERT INTO rate_limits (key, count, exp) VALUES (?1, 1, ?2)
+             ON CONFLICT(key) DO UPDATE SET count = count + 1 RETURNING count",
+        )
+        .bind(&[key.into(), ((now + window_secs * 2) as f64).into()])?
+        .first(Some("count"))
+        .await?;
+    let mut r = [0u8; 1];
+    getrandom::getrandom(&mut r).expect("random");
+    if r[0] < 6 {
+        db.prepare("DELETE FROM rate_limits WHERE exp < ?1").bind(&[(now as f64).into()])?.run().await?;
+    }
+    Ok(n.unwrap_or(1.0) <= max as f64)
+}
+
+fn client_ip(req: &Request) -> String {
+    req.headers().get("CF-Connecting-IP").ok().flatten().unwrap_or_else(|| "local".into())
+}
+
+const SLOW_DOWN: &str = "Too many attempts. Please wait a few minutes and try again.";
+
+/// (kind, max, window seconds) for signed-in actions that could be used to spam,
+/// scrape profiles or wear down the service.
+fn action_limit(path: &str) -> Option<(&'static str, u32, u64)> {
+    Some(match path {
+        "/api/like" => ("like", 150, 86_400),
+        "/api/pass" => ("pass", 500, 86_400),
+        "/api/discover" => ("discover", 90, 3600),
+        "/api/profile" => ("profile", 60, 3600),
+        "/api/unmatch" => ("unmatch", 60, 86_400),
+        "/api/report" => ("report", 10, 86_400),
+        "/api/block" => ("block", 60, 86_400),
+        "/api/chat-id/rotate" => ("rotate", 12, 86_400),
+        "/api/vault" => ("vault", 240, 3600),
+        "/api/delete" => ("delete", 6, 3600),
+        "/api/ice" => ("ice", 120, 3600),
+        "/api/around" => ("around", 600, 3600),
+        _ => return None,
+    })
 }
 
 /// Days since 1970-01-01 → (year, month, day). (Howard Hinnant's civil_from_days.)
@@ -251,13 +348,16 @@ async fn register(mut req: Request, env: &Env) -> Result<Response> {
         .run()
         .await?;
     let chat_id = assign_chat_id(env, &user).await?;
-    let token = keys(env)?.make_session(&user, now_secs());
+    let token = keys(env)?.make_session(&user, 0, now_secs());
     json_resp(json!({ "token": token, "username": user, "chatId": chat_id }), 201)
 }
 
 async fn challenge(mut req: Request, env: &Env) -> Result<Response> {
     let Ok(b) = req.json::<LoginBody>().await else { return err("Bad request", 400) };
     let Ok(user) = blind_core::normalize_username(&b.username) else { return err("Wrong username or password", 401) };
+    if !within_limit(env, "challenge-ip", &client_ip(&req), 60, 600).await? {
+        return err(SLOW_DOWN, 429);
+    }
     // Same answer whether or not the user exists: no username probing.
     json_resp(json!({ "challenge": keys(env)?.make_challenge(&user, now_secs()) }), 200)
 }
@@ -278,8 +378,14 @@ async fn check_signed(env: &Env, user: &str, challenge: &str, signature: &str) -
     if blind_core::verify_login(pk, user, challenge, signature).is_err() {
         return Ok(Err(("Wrong username or password", 401)));
     }
-    if row.get("banned").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0 {
-        return Ok(Err(("This account has been banned for breaking the rules", 403)));
+    match row.get("banned").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64 {
+        0 => {}
+        PAUSED => return Ok(Err((PAUSED_MSG, 403))),
+        _ => return Ok(Err(("This account has been banned for breaking the rules", 403))),
+    }
+    // A challenge works once: a captured login can't be replayed.
+    if !within_limit(env, "used-challenge", challenge, 1, auth::CHALLENGE_SECS * 2).await? {
+        return Ok(Err(("Login expired, please try again", 401)));
     }
     Ok(Ok(()))
 }
@@ -287,9 +393,16 @@ async fn check_signed(env: &Env, user: &str, challenge: &str, signature: &str) -
 async fn login(mut req: Request, env: &Env) -> Result<Response> {
     let Ok(b) = req.json::<LoginBody>().await else { return err("Bad request", 400) };
     let Ok(user) = blind_core::normalize_username(&b.username) else { return err("Wrong username or password", 401) };
+    // Password guessing: each try is slow on the attacker's side (Argon2id) and counted here.
+    if !within_limit(env, "login-ip", &client_ip(&req), 40, 600).await? || !within_limit(env, "login-user", &user, 12, 600).await? {
+        return err(SLOW_DOWN, 429);
+    }
     match check_signed(env, &user, &b.challenge, &b.signature).await? {
         Err((m, s)) => err(m, s),
-        Ok(()) => json_resp(json!({ "token": keys(env)?.make_session(&user, now_secs()), "username": user }), 200),
+        Ok(()) => {
+            let epoch = session_epoch(env, &user).await?;
+            json_resp(json!({ "token": keys(env)?.make_session(&user, epoch, now_secs()), "username": user }), 200)
+        }
     }
 }
 
@@ -358,15 +471,26 @@ async fn report(mut req: Request, env: &Env, me: &str) -> Result<Response> {
         .bind(&[me.into(), t.partner.clone().into(), (now_secs() as f64).into()])?
         .run()
         .await?;
-    // Automatic ban: an "underage" or "child_safety" report, or 3 different people reporting within 7 days.
+    // Automatic pause: an "underage" or "child_safety" report, or 3 different people reporting within 7 days.
     let week_ago = (now_secs() - 7 * 86_400) as f64;
+    // Only reporters whose own account is at least a day old count, so a handful of
+    // throwaway accounts can't get someone banned.
+    let day_ago = (now_secs() - 86_400) as f64;
     let n: Option<f64> = db
-        .prepare("SELECT COUNT(DISTINCT reporter) AS n FROM reports WHERE reported = ?1 AND created_at > ?2")
-        .bind(&[t.partner.clone().into(), week_ago.into()])?
+        .prepare(
+            "SELECT COUNT(DISTINCT r.reporter) AS n FROM reports r JOIN users u ON u.username = r.reporter
+             WHERE r.reported = ?1 AND r.created_at > ?2 AND u.created_at < ?3 AND u.banned = 0",
+        )
+        .bind(&[t.partner.clone().into(), week_ago.into(), day_ago.into()])?
         .first(Some("n"))
         .await?;
     if reason == "underage" || reason == "child_safety" || n.unwrap_or(0.0) as i64 >= AUTO_BAN_REPORTERS {
-        db.prepare("UPDATE users SET banned = 1 WHERE username = ?1").bind(&[t.partner.into()])?.run().await?;
+        // Paused, not banned: nobody is removed for good by reports alone. A person
+        // reviews the reports (see docs/SECURITY.md) and lifts the pause or confirms a ban.
+        db.prepare("UPDATE users SET banned = ?2 WHERE username = ?1 AND banned = 0")
+            .bind(&[t.partner.into(), (PAUSED as f64).into()])?
+            .run()
+            .await?;
     }
     json_resp(json!({ "ok": true }), 200)
 }
@@ -433,7 +557,24 @@ async fn websocket(req: Request, env: &Env, mode: &str) -> Result<Response> {
     // new WebSocket(url, ["blindchat", token])
     let protos = req.headers().get("Sec-WebSocket-Protocol")?.unwrap_or_default();
     let token = protos.split(',').map(str::trim).find(|p| *p != "blindchat").unwrap_or("");
-    let Some(user) = keys(env)?.check_session(token, now_secs()) else { return err("Please log in again", 401) };
+    // A web page on another site must not be able to open this socket.
+    if let Some(origin) = req.headers().get("Origin")? {
+        let host = req.headers().get("Host")?.unwrap_or_default();
+        let same_site = origin.split_once("://").map(|(_, h)| h == host).unwrap_or(false);
+        if !same_site && !ALLOWED_ORIGINS.contains(&origin.as_str()) {
+            return err("Not allowed", 403);
+        }
+    }
+    let Some((user, epoch)) = keys(env)?.check_session(token, now_secs()) else { return err("Please log in again", 401) };
+    match standing(env, &user, epoch).await? {
+        Standing::Gone => return err("Please log in again", 401),
+        Standing::Banned => return err("This account has been banned", 403),
+        Standing::Paused => return err(PAUSED_MSG, 403),
+        Standing::Ok => {}
+    }
+    if !within_limit(env, "ws", &user, 240, 3600).await? {
+        return err(SLOW_DOWN, 429);
+    }
     let profile = match load_profile(env, &user).await? {
         None => return err("Please log in again", 401),
         Some(p) if p.banned => return err("This account has been banned", 403),
@@ -451,6 +592,23 @@ async fn websocket(req: Request, env: &Env, mode: &str) -> Result<Response> {
     stub.fetch_with_request(fwd).await
 }
 
+/// The signed-in user for an API request, or the response to send instead.
+async fn signed_in(req: &Request, env: &Env, path: &str) -> Result<std::result::Result<String, Response>> {
+    let Some((me, epoch)) = bearer(req, env)? else { return Ok(Err(err("Please log in again", 401)?)) };
+    match standing(env, &me, epoch).await? {
+        Standing::Gone => return Ok(Err(err("Please log in again", 401)?)),
+        Standing::Banned => return Ok(Err(err("This account has been banned", 403)?)),
+        Standing::Paused => return Ok(Err(err(PAUSED_MSG, 403)?)),
+        Standing::Ok => {}
+    }
+    if let Some((kind, max, window)) = action_limit(path) {
+        if !within_limit(env, kind, &me, max, window).await? {
+            return Ok(Err(err("You're doing that too often. Please slow down and try again later.", 429)?));
+        }
+    }
+    Ok(Ok(me))
+}
+
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let origin = req.headers().get("Origin")?;
@@ -463,13 +621,31 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if method == Method::Options && path.starts_with("/api/") {
         return with_security(Response::empty()?.with_status(204), origin.as_deref());
     }
+    // Nothing this API accepts is large; refuse big bodies before reading them.
+    let too_big = req
+        .headers()
+        .get("Content-Length")?
+        .and_then(|l| l.parse::<u64>().ok())
+        .map(|l| l > 64 * 1024)
+        .unwrap_or(false);
+    if too_big {
+        return with_security(err("Request too large", 413)?, origin.as_deref());
+    }
     let resp = match (method, path.as_str()) {
         (Method::Post, "/api/register") => register(req, &env).await,
         (Method::Post, "/api/challenge") => challenge(req, &env).await,
         (Method::Post, "/api/login") => login(req, &env).await,
-        (m, p) if p.starts_with("/api/") => match bearer(&req, &env)? {
-            None => err("Please log in again", 401),
-            Some(me) => match (m, p) {
+        (m, p) if p.starts_with("/api/") => match signed_in(&req, &env, p).await? {
+            Err(resp) => Ok(resp),
+            Ok(me) => match (m, p) {
+                (Method::Post, "/api/logout-all") => {
+                    env.d1("DB")?
+                        .prepare("UPDATE users SET sess_epoch = sess_epoch + 1 WHERE username = ?1")
+                        .bind(&[me.clone().into()])?
+                        .run()
+                        .await?;
+                    json_resp(json!({ "ok": true }), 200)
+                }
                 (Method::Get, "/api/me") => match load_profile(&env, &me).await? {
                     None => err("Please log in again", 401),
                     Some(p) if p.banned => err("This account has been banned", 403),

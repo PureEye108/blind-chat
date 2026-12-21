@@ -50,9 +50,10 @@
         <svg class="brand-mark" aria-hidden="true"><use href="#i-shield"/></svg>
         <h1>Blind<span class="redact">Chat</span></h1>
       </div>
-      <p class="lede">Talk to a stranger. Text only. Nobody keeps the words — not even us.</p>
+      <p class="lede">Talk to a stranger. Nobody keeps the words or the files — not even us.</p>
       <ul class="facts">
-        <li><b>No email, no phone, no photos.</b> Just a username and a password.</li>
+        <li><b>No email, no phone, no profile photos.</b> Just a username and a password.</li>
+        <li><b>Share photos and files only if you both want to.</b> They go straight between your devices, encrypted, and you must accept each one.</li>
         <li><b>End-to-end encrypted.</b> Keys are made on your device for each chat and destroyed after. Messages go straight from your device to theirs.</li>
         <li><b>Gone when you leave.</b> Nothing is saved, on our side or yours.</li>
       </ul>
@@ -75,6 +76,7 @@
       <p class="hint">Don't use your real name or anything people could look up.</p>
       <label>Password
         <input name="password" type="password" required autocomplete="new-password">
+        <span class="pw-hint" data-pw-hint aria-live="polite"></span>
       </label>
       <label>Password again
         <input name="password2" type="password" required autocomplete="new-password">
@@ -253,7 +255,7 @@
     </header>
     <button class="seal" data-action="safety">
       <svg class="ico lock" aria-hidden="true"><use href="#i-lock"/></svg>
-      <span>End-to-end encrypted · code <b class="mono" data-safety>···· ···· ····</b></span>
+      <span>End-to-end encrypted · tap to check<br><b class="mono" data-safety>···· ···· ···· ···· ···· ····</b></span>
       <span class="seal-chain" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
     </button>
     <div class="lockchain" data-lockchain aria-live="polite">
@@ -279,6 +281,8 @@
       </div>
     </div>
     <form class="composer" data-composer>
+      <button class="attach" type="button" data-attach aria-label="Send a photo, video or file" title="Send a photo, video or file" disabled>📎</button>
+      <input type="file" data-file-input multiple hidden>
       <textarea data-input rows="1" maxlength="1000" placeholder="Type a message" autocomplete="off" autocorrect="on" spellcheck="true" disabled></textarea>
       <button class="send" type="submit" aria-label="Send" disabled>↑</button>
     </form>
@@ -367,6 +371,7 @@
       </div>
       <div class="group">
         <button class="row-btn" data-action="logout">Log out</button>
+        <button class="row-btn" data-action="logout-all">Log out on every device</button>
         <button class="row-btn danger" data-action="delete">Delete my account</button>
       </div>
       <p class="muted small">Blind Chat · test version</p>
@@ -383,6 +388,7 @@
         <li>No harassment, threats, hate or bullying.</li>
         <li>No sexual messages unless the other person clearly wants them — and never anything involving minors.</li>
         <li>No scams, selling, spam or asking for money.</li>
+        <li>Never send sexual photos or videos to someone who hasn't clearly asked for them, and never anything involving minors. Report it with ⚑ if it happens to you.</li>
         <li>Don't share anyone's personal details.</li>
       </ol>
       <h3>Stay safe</h3>
@@ -412,8 +418,14 @@
         <li>Every message is encrypted on your device and can only be opened on theirs.</li>
         <li>When the chat ends, the keys are destroyed. Nobody can read it after that.</li>
       </ol>
+      <h3>Security keys</h3>
+      <p>Your account has a security key made from your password on your device. When you chat with someone again, the app checks that their key is the same as last time and warns you clearly if it changed. The key can't be used to log in.</p>
+      <h3>Photos and files</h3>
+      <p>Photos, videos and files go straight from one device to the other, inside the same end-to-end encryption as messages. They are never uploaded to or stored on our server. The other person must accept each file first, and photos and videos stay blurred until they tap them. With "Hide my IP" on, files pass through our relay still encrypted, up to 50 MB.</p>
+      <h3>Hidden message sizes</h3>
+      <p>Every encrypted message is padded to a standard size, so nobody watching the network, including us, can tell a short reply from a long one.</p>
       <h3>The safety code</h3>
-      <p>Both of you see the same 12-digit code. If you want to be certain nobody is in the middle, compare it — in the chat is fine. If the codes are different, leave.</p>
+      <p>Both of you see the same 24-digit code. If you want to be certain nobody is in the middle, compare it — in the chat is fine. If the codes are different, leave.</p>
     </article>
   </section>
 

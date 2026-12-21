@@ -14,6 +14,7 @@ pub struct Account {
     username: String,
     key: ed25519_dalek::SigningKey,
     vault: [u8; 32],
+    identity: [u8; 32],
 }
 
 #[wasm_bindgen]
@@ -22,8 +23,8 @@ impl Account {
     #[wasm_bindgen(constructor)]
     pub fn new(username: &str, password: &str) -> Result<Account, JsValue> {
         let username = crate::normalize_username(username).map_err(js_err)?;
-        let (key, vault) = crate::derive_account_keys(&username, password).map_err(js_err)?;
-        Ok(Account { username, key, vault })
+        let (key, vault, identity) = crate::derive_all_keys(&username, password).map_err(js_err)?;
+        Ok(Account { username, key, vault, identity })
     }
 
     #[wasm_bindgen(getter)]
@@ -41,6 +42,14 @@ impl Account {
     pub fn vault_key(&self) -> String {
         use base64::Engine;
         base64::engine::general_purpose::STANDARD.encode(self.vault)
+    }
+
+    /// Secret seed of the chat identity key (kept on this device like the session).
+    /// It can sign "this is me" inside a chat; it cannot log in.
+    #[wasm_bindgen(js_name = identityKey)]
+    pub fn identity_key(&self) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(self.identity)
     }
 
     #[wasm_bindgen(js_name = signLogin)]
@@ -82,6 +91,12 @@ impl Chat {
         self.inner.encrypt_frame(frame).map_err(js_err)
     }
 
+    /// Encrypts one piece of an accepted file (larger size limit than messages).
+    #[wasm_bindgen(js_name = encryptBulk)]
+    pub fn encrypt_bulk(&mut self, frame: &str) -> Result<Vec<u8>, JsValue> {
+        self.inner.encrypt_bulk_frame(frame).map_err(js_err)
+    }
+
     pub fn decrypt(&mut self, data: &[u8]) -> Result<String, JsValue> {
         self.inner.decrypt_frame(data).map_err(js_err)
     }
@@ -89,6 +104,31 @@ impl Chat {
     pub fn close(&mut self) {
         self.inner.close();
     }
+
+    /// Channel binding of this chat (base64), for identity signatures.
+    pub fn binding(&self) -> String {
+        self.inner.binding_b64().map(|(b, _)| b).unwrap_or_default()
+    }
+}
+
+#[wasm_bindgen(js_name = identityPublic)]
+pub fn identity_public(secret: &str) -> Result<String, JsValue> {
+    crate::identity_public(secret).map_err(js_err)
+}
+
+#[wasm_bindgen(js_name = identitySign)]
+pub fn identity_sign(secret: &str, binding: &str, signer_is_initiator: bool) -> Result<String, JsValue> {
+    crate::identity_sign(secret, binding, signer_is_initiator).map_err(js_err)
+}
+
+#[wasm_bindgen(js_name = identityVerify)]
+pub fn identity_verify(public: &str, binding: &str, signer_is_initiator: bool, signature: &str) -> bool {
+    crate::identity_verify(public, binding, signer_is_initiator, signature)
+}
+
+#[wasm_bindgen(js_name = identityFingerprint)]
+pub fn identity_fingerprint(public: &str) -> String {
+    crate::identity_fingerprint(public)
 }
 
 impl Default for Chat {

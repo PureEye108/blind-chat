@@ -3,7 +3,7 @@
 // This file only handles screens, the network, and WebRTC.
 
 import { avatarSVG, isValid as validAvatar, PRESETS, PARTS, decode as decodeAvatar, encode as encodeAvatar, randomCustom } from "./avatar.js";
-import init, { Account, Chat, checkText, coarseArea, sealVault, openVault } from "./pkg/blind_core.js";
+import init, { Account, Chat, checkText, coarseArea, sealVault, openVault, identityPublic, identitySign, identityVerify, identityFingerprint } from "./pkg/blind_core.js";
 
 // ---------------------------------------------------------------------------
 // Config: same origin on the web; the deployed address inside the desktop/mobile apps.
@@ -135,6 +135,7 @@ $("#f-signup").addEventListener("submit", async (e) => {
     const acct = await deriveAccount(d.username, d.password);
     const r = await api("/api/register", { username: acct.username, publicKey: acct.publicKey(), birthYear: year, agree: true });
     store.set("vaultKey", acct.vaultKey());
+    store.set("idKey", acct.identityKey());
     acct.free();
     signedIn(r.username, r.token, r.chatId);
     f.reset();
@@ -152,6 +153,7 @@ async function loginWithPassword(username, password) {
     const { challenge } = await api("/api/challenge", { username: acct.username });
     const r = await api("/api/login", { username: acct.username, challenge, signature: acct.signLogin(challenge) });
     store.set("vaultKey", acct.vaultKey());
+    store.set("idKey", acct.identityKey());
     return r;
   } finally {
     acct.free();
@@ -190,6 +192,7 @@ function signOut(showWelcome = true) {
   store.del("user");
   store.del("chatId");
   store.del("vaultKey");
+  store.del("idKey");
   store.del("contacts");
   store.del("recent");
   endChat("left", { silent: true });
@@ -537,7 +540,7 @@ function useRelay(why) {
 function sendFrame(obj) {
   if (!S?.transport || S.ended) return false;
   let ct;
-  try { ct = S.chat.encrypt(JSON.stringify(obj)); } catch { return false; }
+  try { ct = obj.t === "f-chunk" ? S.chat.encryptBulk(JSON.stringify(obj)) : S.chat.encrypt(JSON.stringify(obj)); } catch { return false; }
   try {
     if (S.transport === "p2p" && S.dc?.readyState === "open") S.dc.send(ct);
     else if (S.transport === "relay") lobbySend({ t: "relay", data: b64.enc(ct) });
@@ -569,14 +572,21 @@ function onCipher(bytes) {
     case "bye":
       endChat("left");
       break;
+    case "f-offer": case "f-ok": case "f-no": case "f-chunk": case "f-end": case "f-stop":
+      onFileFrame(frame);
+      break;
     case "keep":
       S.theyKeep = true;
       if (S.iKeep) sendMyContact();
       else sys(`${S.name} would like to keep in touch. Tap ☆ Keep in touch to agree; you'll both be saved in each other's contacts.`);
       break;
+    case "id":
+      onPeerIdentity(frame);
+      break;
     case "contact":
       if (S.iKeep && typeof frame.chatId === "string" && ID_RE.test(frame.chatId)) {
-        addContact(frame.chatId, S.name);
+        addContact(frame.chatId, S.name, S.peerFp);
+        if (S.peerFp) pinSet(frame.chatId, S.peerFp);
         sys(`Saved ${S.name} (${frame.chatId}) to your contacts.`);
         setKeepButton();
       }
@@ -586,9 +596,11 @@ function onCipher(bytes) {
 
 function chatReady() {
   finishLockchain(S.transport);
+  sendIdentity();
   const input = $("[data-input]");
   input.disabled = false;
   $(".send").disabled = !input.value.trim();
+  $("[data-attach]").disabled = false;
   if (matchMedia("(pointer: fine)").matches) input.focus();
   if (S.mode === "date") {
     const p = store.get("profile", {});
@@ -600,6 +612,7 @@ function chatReady() {
 // Chat UI
 // ---------------------------------------------------------------------------
 function openChatScreen(code, near) {
+  freeFileUrls();
   $("[data-log]").replaceChildren();
   $("[data-peer-name]").textContent = S.name;
   $("[data-peer-avatar]").innerHTML = avatarSVG(S.peerAvatar || "", 36, S.name);
@@ -691,6 +704,7 @@ for (const ev of ["drop", "dragover"]) document.addEventListener(ev, (e) => { e.
 $("[data-composer]").addEventListener("submit", (e) => {
   e.preventDefault();
   const text = input.value.replace(/\s+$/, "");
+  if (S?.keyChanged) { toast("Answer the security warning first"); return; }
   const problem = checkText(text);
   if (problem) { if (text.trim()) toast(problem); return; }
   if (!sendFrame({ t: "msg", body: text, lang: myLangs()[0] })) { toast("Not connected"); return; }
@@ -716,6 +730,8 @@ function endChat(reason, { silent = false } = {}) {
   if (silent) { S = null; return; }
   $("[data-input]").disabled = true;
   $(".send").disabled = true;
+  $("[data-attach]").disabled = true;
+  stopAllFiles(s);
   $("[data-composer]").hidden = true;
   $("[data-typing]").hidden = true;
   $("[data-ended-text]").textContent = reason === "me" ? "You left the chat. The keys are destroyed." : reason === "lost" ? "Connection lost." : `${s.name} left the chat.`;
@@ -723,7 +739,7 @@ function endChat(reason, { silent = false } = {}) {
   $(".chat-foot").hidden = true;
   // keep S (ended) so Report still works with its ticket
 }
-function sendFrameFor(s, obj) { const prev = S; S = s; try { sendFrame(obj); } finally { S = prev; } }
+function sendFrameFor(s, obj) { const prev = S; S = s; try { return sendFrame(obj); } finally { S = prev; } }
 
 // ---------------------------------------------------------------------------
 // Actions
@@ -735,7 +751,7 @@ const actions = {
     if (!S || S.ended || !S.transport) return toast("Not connected");
     if (S.mode === "direct") {
       if (!ID_RE.test(S.name)) return;
-      addContact(S.name, S.name);
+      addContact(S.name, S.name, S.peerFp);
       setKeepButton();
       return toast("Saved to your contacts");
     }
@@ -772,7 +788,13 @@ const actions = {
   next() { const mode = S?.mode || "talk"; endChat("me", { silent: true }); startSearch(mode); },
   home() { endChat("me", { silent: true }); show("home", { push: false }); },
   safety() {
-    alert(`Safety code: ${$("[data-safety]").textContent}\n\nYour chat partner sees a code too. If both codes are the same, nobody — not even our server — is secretly in the middle.\n\nIt's safe to compare codes inside the chat.`);
+    const sk = store.get("idKey");
+    let mine = "", theirs = "";
+    try { if (sk) mine = identityFingerprint(identityPublic(sk)); } catch {}
+    try { if (S?.peerId) theirs = identityFingerprint(S.peerId); } catch {}
+    alert(`Safety code:\n${$("[data-safety]").textContent}\n\nYour chat partner sees a code too. If both codes are the same, nobody — not even our server — is secretly in the middle. It's safe to compare codes inside the chat, and even safer by voice or in person.`
+      + (theirs ? `\n\nTheir security key: ${theirs}${S?.verified ? " (same as before ✓)" : ""}` : "\n\nTheir security key: not received (they may be using an older version)")
+      + (mine ? `\nYour security key: ${mine}` : ""));
   },
   report() {
     if (!S?.ticket) return toast("Nothing to report yet");
@@ -787,6 +809,12 @@ const actions = {
     endChat("me");
   },
   logout() { if (confirm("Log out on this device?")) signOut(true); },
+  async "logout-all"() {
+    if (!confirm("Log out on every device? Anyone using your account anywhere will have to enter the password again.")) return;
+    try { await api("/api/logout-all", {}); } catch (e) { return toast(e.message); }
+    signOut(true);
+    toast("Logged out everywhere");
+  },
   async delete() {
     if (!confirm("Delete your account permanently? Your username will be freed and this can't be undone.")) return;
     const password = prompt("Enter your password to confirm");
@@ -899,6 +927,79 @@ function renderAround(r) {
     b.addEventListener("click", () => startSearch("talk", { pick: pp.alias }));
     box.append(b);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Security keys: "is this the same person as last time?"
+// Each account has an identity key made from its password on the device. Inside the
+// encrypted chat, each side signs a value only this chat's two ends can compute.
+// We remember a fingerprint of the other person's key per Chat ID and warn loudly
+// if it ever changes, which is what someone in the middle would look like.
+// ---------------------------------------------------------------------------
+async function sha256hex(text) {
+  const dg = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(dg)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+// Stored as hashes, so the list says nothing readable about who you talked to.
+const pinSlot = async (chatId) => (await sha256hex(`pin|${store.get("user") || ""}|${chatId}`)).slice(0, 32);
+async function pinGet(chatId) {
+  const c = contactsList().find((x) => x.chatId === chatId);
+  if (c?.k) return c.k;
+  return store.get("pins", {})[await pinSlot(chatId)] || null;
+}
+async function pinSet(chatId, fp) {
+  const pins = store.get("pins", {});
+  const keys = Object.keys(pins);
+  if (keys.length > 600) for (const k of keys.slice(0, 100)) delete pins[k];
+  pins[await pinSlot(chatId)] = fp;
+  store.set("pins", pins);
+  const list = contactsList();
+  const c = list.find((x) => x.chatId === chatId);
+  if (c && c.k !== fp) { c.k = fp; c.savedAt = Date.now(); saveContacts(list); }
+}
+function sendIdentity() {
+  const sk = store.get("idKey");
+  if (!sk || !S) return;
+  try { sendFrame({ t: "id", pub: identityPublic(sk), sig: identitySign(sk, S.chat.binding(), S.initiator) }); } catch {}
+}
+async function onPeerIdentity(f) {
+  const s = S;
+  if (!s || s.peerId) return;
+  if (typeof f.pub !== "string" || typeof f.sig !== "string" || f.pub.length > 64 || f.sig.length > 128) return;
+  let ok = false;
+  try { ok = identityVerify(f.pub, s.chat.binding(), !s.initiator, f.sig); } catch {}
+  if (!ok) { sysWarn("⚠ This person's security key could not be verified. Compare the safety code before you share anything private."); return; }
+  s.peerId = f.pub;
+  s.peerFp = (await sha256hex("fp|" + f.pub)).slice(0, 32);
+  if (S !== s || s.ended) return;
+  if (s.mode !== "direct" || !ID_RE.test(s.name)) return;
+  const known = await pinGet(s.name);
+  if (S !== s || s.ended) return;
+  if (!known) {
+    await pinSet(s.name, s.peerFp);
+    sys("🔑 Security key remembered. You'll be warned if it ever changes.");
+  } else if (known === s.peerFp) {
+    s.verified = true;
+    sys("✓ Verified: the same security key as your earlier chats with this person.");
+  } else {
+    s.keyChanged = true;
+    const who = s.match?.name || s.name;
+    const li = sysWarn(`⚠ SECURITY WARNING. The security key for ${who} is different from last time. They may have made a new account, or someone may be pretending to be them. Don't share anything private until you're sure, for example by comparing the safety code another way.`);
+    const trust = document.createElement("button"); trust.textContent = "It's really them, trust the new key";
+    const leave = document.createElement("button"); leave.textContent = "Leave this chat";
+    trust.addEventListener("click", async () => { await pinSet(s.name, s.peerFp); s.keyChanged = false; li.remove(); sys("New security key saved."); });
+    leave.addEventListener("click", () => { if (S === s) endChat("me"); });
+    li.append(document.createElement("br"), trust, " ", leave);
+  }
+}
+function sysWarn(text) {
+  const li = document.createElement("li");
+  li.className = "sys warn";
+  li.textContent = text;
+  const log = $("[data-log]");
+  log.append(li);
+  log.scrollTop = log.scrollHeight;
+  return li;
 }
 
 function sysButton(text, label, onClick) {
@@ -1054,9 +1155,12 @@ function setKeepButton() {
   b.classList.toggle("on", !!saved);
   b.textContent = S.mode === "direct" ? (saved ? "★ Saved" : "☆ Save contact") : (saved ? "★ Asked to keep in touch" : "☆ Keep in touch");
 }
-function addContact(chatId, name) {
+function addContact(chatId, name, k = null) {
+  const old = contactsList().find((c) => c.chatId === chatId);
   const list = contactsList().filter((c) => c.chatId !== chatId);
-  list.unshift({ chatId, name: String(name || chatId).slice(0, 40), savedAt: Date.now() });
+  const entry = { chatId, name: String(name || chatId).slice(0, 40), savedAt: Date.now() };
+  if (k || old?.k) entry.k = k || old.k; // fingerprint of their security key
+  list.unshift(entry);
   saveContacts(list.slice(0, 150));
 }
 function addRecent(chatId) {
@@ -1305,7 +1409,7 @@ async function runLockchain(myPub, peerPub, code) {
   links.forEach((l) => l.classList.remove("ok"));
   $("[data-lc-val]", blocks[3]).textContent = "OPEN";
   $(".lc-lock use", blocks[3]).setAttribute("href", "#i-unlock");
-  const values = [groupHex(b64hex(myPub)), groupHex(b64hex(peerPub)), "SAFETY " + code];
+  const values = [groupHex(b64hex(myPub)), groupHex(b64hex(peerPub)), "SAFETY " + code.slice(0, 14) + " …"];
   for (let i = 0; i < 3; i++) {
     if (run !== lockRun) return;
     blocks[i].classList.add("active");
@@ -1409,4 +1513,307 @@ if (store.get("token")) {
   show("welcome", { push: false });
 }
 
+// A gentle nudge, never a rule: any password is accepted, but short ones are easy to guess.
+{
+  const pw = $("#f-signup [name=password]");
+  const hint = $("[data-pw-hint]");
+  if (pw && hint) pw.addEventListener("input", () => {
+    const v = pw.value;
+    const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(v)).length;
+    hint.textContent = !v ? "" : v.length < 8 ? "Easy to guess. A few random words is much safer." : v.length < 12 && kinds < 3 ? "OK. Longer is stronger." : "Strong ✓";
+    hint.dataset.level = !v ? "" : v.length < 8 ? "weak" : v.length < 12 && kinds < 3 ? "ok" : "strong";
+  });
+}
 
+// ---------------------------------------------------------------------------
+// Photos, videos and files, sent device-to-device.
+// Every piece travels inside the same end-to-end encrypted channel as messages.
+// Nothing is stored on our server. The receiver must accept each file, and
+// photos and videos stay blurred until they tap them.
+// ---------------------------------------------------------------------------
+const FILE_CHUNK_P2P = 32 * 1024;           // fits one data-channel message after encryption
+const FILE_CHUNK_RELAY = 4 * 1024;          // fits the relay's 8 KB frame limit
+const RELAY_FILE_MAX = 50 * 1024 * 1024;    // the relay is for text; big files go direct
+const MAX_PENDING_OFFERS = 5;
+const RISKY_EXT = /\.(exe|msi|bat|cmd|com|scr|pif|vbs|vbe|js|jse|wsf|wsh|ps1|psm1|hta|jar|apk|appx|msix|dmg|pkg|app|deb|rpm|sh|run|lnk|reg|iso|img|vhd|docm|xlsm|pptm|dll|sys|cpl)$/i;
+
+function fmtSize(n) {
+  if (n < 1024) return n + " B";
+  const u = ["KB", "MB", "GB", "TB"]; let i = -1;
+  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+  return (n < 10 ? n.toFixed(1) : Math.round(n)) + " " + u[i];
+}
+// A safe file name: no folders, no control characters, no hidden extensions.
+function cleanName(name) {
+  let n = String(name || "file").normalize("NFC").replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "").replace(/[\\/:*?"<>|]/g, "_").trim();
+  n = n.replace(/^\.+/, "").slice(-120);
+  return n || "file";
+}
+function newFileId() { return [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join(""); }
+const b64bytes = {
+  enc(u8) { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); },
+  dec(str) { const bin = atob(str); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8; },
+};
+// Decide what a file really is from its first bytes, never from the sender's word.
+function sniff(head) {
+  const h = head, at = (i, ...b) => b.every((x, k) => h[i + k] === x);
+  if (at(0, 0xff, 0xd8, 0xff)) return { kind: "image", mime: "image/jpeg" };
+  if (at(0, 0x89, 0x50, 0x4e, 0x47)) return { kind: "image", mime: "image/png" };
+  if (at(0, 0x47, 0x49, 0x46, 0x38)) return { kind: "image", mime: "image/gif" };
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return { kind: "image", mime: "image/webp" };
+  if (at(4, 0x66, 0x74, 0x79, 0x70)) {
+    const brand = String.fromCharCode(...h.slice(8, 12));
+    if (/^(avif|avis)/.test(brand)) return { kind: "image", mime: "image/avif" };
+    if (/^(heic|heix|mif1|msf1)/.test(brand)) return { kind: "file", mime: "image/heic" };
+    if (/^qt/.test(brand)) return { kind: "video", mime: "video/quicktime" };
+    return { kind: "video", mime: "video/mp4" };
+  }
+  if (at(0, 0x1a, 0x45, 0xdf, 0xa3)) return { kind: "video", mime: "video/webm" };
+  return { kind: "file", mime: "application/octet-stream" };
+}
+
+function fileCard(who) {
+  const li = document.createElement("li");
+  li.className = "msg file-card " + who;
+  const log = $("[data-log]");
+  const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  log.append(li);
+  if (stick || who === "me") log.scrollTop = log.scrollHeight;
+  return li;
+}
+function cardHead(li, name, size, note) {
+  li.replaceChildren();
+  const t = document.createElement("div"); t.className = "f-name"; t.textContent = "📎 " + name;
+  const m = document.createElement("div"); m.className = "f-meta"; m.textContent = fmtSize(size) + (note ? " · " + note : "");
+  li.append(t, m);
+  return m;
+}
+function cardBar(li) {
+  const bar = document.createElement("div"); bar.className = "f-bar";
+  const fill = document.createElement("span"); bar.append(fill);
+  li.append(bar);
+  return (frac) => { fill.style.width = Math.min(100, Math.round(frac * 100)) + "%"; };
+}
+function cardButton(li, label, cls, fn) {
+  const b = document.createElement("button"); b.type = "button"; b.className = "f-btn " + (cls || ""); b.textContent = label;
+  b.addEventListener("click", fn);
+  li.append(b);
+  return b;
+}
+
+// ---- sending ----
+function canSendFiles() {
+  if (!S || S.ended || !S.transport) { toast("Not connected"); return false; }
+  if (S.keyChanged) { toast("Answer the security warning first"); return false; }
+  return true;
+}
+function offerFile(file) {
+  if (!canSendFiles()) return;
+  if (S.transport === "relay" && file.size > RELAY_FILE_MAX) {
+    toast(`Over ${fmtSize(RELAY_FILE_MAX)} needs a direct link. Turn off "Hide my IP" in Settings (both of you) and start a new chat.`);
+    return;
+  }
+  const s = S;
+  s.outFiles ||= new Map();
+  if ([...s.outFiles.values()].filter((f) => f.state === "offered").length >= 3) return toast("Wait for them to answer your other files first");
+  const id = newFileId();
+  const name = cleanName(file.name);
+  const li = fileCard("me");
+  const meta = cardHead(li, name, file.size, "waiting for them to accept…");
+  const f = { id, file, name, size: file.size, state: "offered", li, meta, sent: 0 };
+  f.cancelBtn = cardButton(li, "Cancel", "", () => stopOutgoing(s, f, true));
+  s.outFiles.set(id, f);
+  if (!sendFrameFor(s, { t: "f-offer", id, name, size: file.size })) { meta.textContent = fmtSize(file.size) + " · couldn't send"; s.outFiles.delete(id); }
+}
+async function waitForRoom(s) {
+  // Back-pressure: don't pile more than ~1 MB into the network buffer.
+  for (;;) {
+    if (s.ended) return false;
+    const buf = s.transport === "p2p" ? s.dc?.bufferedAmount ?? 0 : s.ws?.bufferedAmount ?? 0;
+    if (buf < 1024 * 1024) return true;
+    await sleep(s.transport === "p2p" ? 15 : 40);
+  }
+}
+async function pumpFile(s, f) {
+  f.state = "sending";
+  f.meta.textContent = fmtSize(f.size) + " · sending…";
+  const progress = cardBar(f.li);
+  const chunk = s.transport === "p2p" ? FILE_CHUNK_P2P : FILE_CHUNK_RELAY;
+  let i = 0;
+  while (f.sent < f.size) {
+    if (f.state !== "sending" || s.ended) return;
+    if (!(await waitForRoom(s))) return;
+    const piece = new Uint8Array(await f.file.slice(f.sent, f.sent + chunk).arrayBuffer());
+    if (f.state !== "sending") return;
+    if (!sendFrameFor(s, { t: "f-chunk", id: f.id, i: i++, d: b64bytes.enc(piece) })) { f.meta.textContent = fmtSize(f.size) + " · connection lost"; f.state = "failed"; return; }
+    f.sent += piece.length;
+    progress(f.sent / f.size);
+    if (piece.length === 0) break;
+  }
+  sendFrameFor(s, { t: "f-end", id: f.id, n: i, size: f.size });
+  f.state = "done";
+  f.meta.textContent = fmtSize(f.size) + " · sent ✓";
+  f.cancelBtn?.remove();
+}
+function stopOutgoing(s, f, tell) {
+  if (f.state === "done") return;
+  f.state = "cancelled";
+  f.meta.textContent = fmtSize(f.size) + " · cancelled";
+  f.cancelBtn?.remove();
+  if (tell) sendFrameFor(s, { t: "f-stop", id: f.id });
+}
+
+// ---- receiving ----
+async function onFileFrame(fr) {
+  const s = S;
+  if (!s || typeof fr.id !== "string" || !/^[0-9a-f]{16}$/.test(fr.id)) return;
+  s.inFiles ||= new Map(); s.outFiles ||= new Map();
+  switch (fr.t) {
+    case "f-offer": {
+      const size = fr.size;
+      if (!Number.isSafeInteger(size) || size < 0 || s.inFiles.has(fr.id)) return;
+      const pending = [...s.inFiles.values()].filter((x) => x.state === "offered").length;
+      if (pending >= MAX_PENDING_OFFERS) { sendFrameFor(s, { t: "f-no", id: fr.id }); return; }
+      const name = cleanName(fr.name);
+      const who = s.match?.name || s.name || "They";
+      const li = fileCard("them");
+      const meta = cardHead(li, name, size, `${who} wants to send you this`);
+      const warn = RISKY_EXT.test(name) ? "This kind of file can run programs on your device. Only accept it if you trust them." : "";
+      if (warn) { const w = document.createElement("div"); w.className = "f-warn"; w.textContent = "⚠ " + warn; li.append(w); }
+      const f = { id: fr.id, name, size, state: "offered", li, meta, got: 0, next: 0, parts: [], buf: [], bufBytes: 0, head: null };
+      s.inFiles.set(fr.id, f);
+      const yes = cardButton(li, "Accept", "primary", () => acceptFile(s, f, yes, no));
+      const no = cardButton(li, "Decline", "", () => {
+        f.state = "declined"; yes.remove(); no.remove();
+        meta.textContent = fmtSize(size) + " · declined";
+        sendFrameFor(s, { t: "f-no", id: f.id });
+      });
+      break;
+    }
+    case "f-ok": {
+      const f = s.outFiles.get(fr.id);
+      if (f && f.state === "offered") pumpFile(s, f);
+      break;
+    }
+    case "f-no": {
+      const f = s.outFiles.get(fr.id);
+      if (f && f.state === "offered") { f.state = "declined"; f.meta.textContent = fmtSize(f.size) + " · they declined"; f.cancelBtn?.remove(); }
+      break;
+    }
+    case "f-stop": {
+      const o = s.outFiles.get(fr.id);
+      if (o && o.state !== "done") { o.state = "cancelled"; o.meta.textContent = fmtSize(o.size) + " · they stopped it"; o.cancelBtn?.remove(); }
+      const f = s.inFiles.get(fr.id);
+      if (f && f.state !== "done") abortFile(f, "they cancelled");
+      break;
+    }
+    case "f-chunk": {
+      const f = s.inFiles.get(fr.id);
+      if (!f || f.state !== "receiving" || fr.i !== f.next || typeof fr.d !== "string") return;
+      let bytes;
+      try { bytes = b64bytes.dec(fr.d); } catch { return abortFile(f, "damaged", s); }
+      if (f.got + bytes.length > f.size) return abortFile(f, "bigger than announced", s);
+      f.next++;
+      f.got += bytes.length;
+      if (!f.head) f.head = bytes.slice(0, 16);
+      if (f.writer) {
+        f.writing = (f.writing || Promise.resolve()).then(() => f.writer.write(bytes));
+      } else {
+        // Group small pieces into larger blobs; browsers keep big blobs on disk, not in memory.
+        f.buf.push(bytes); f.bufBytes += bytes.length;
+        if (f.bufBytes >= 8 * 1024 * 1024) { f.parts.push(new Blob(f.buf)); f.buf = []; f.bufBytes = 0; }
+      }
+      f.progress?.(f.size ? f.got / f.size : 1);
+      break;
+    }
+    case "f-end": {
+      const f = s.inFiles.get(fr.id);
+      if (!f || f.state !== "receiving") return;
+      if (fr.n !== f.next || f.got !== f.size) return abortFile(f, "incomplete", s);
+      finishFile(f);
+      break;
+    }
+  }
+}
+async function acceptFile(s, f, yes, no) {
+  if (s.ended || f.state !== "offered") return;
+  yes.remove(); no.remove();
+  // Very large files on computers: write straight to a file instead of memory.
+  if (f.size > 300 * 1024 * 1024 && window.showSaveFilePicker) {
+    try {
+      const h = await showSaveFilePicker({ suggestedName: f.name });
+      f.writer = await h.createWritable();
+      f.savedTo = h.name;
+    } catch { /* they chose not to pick a place: keep it in the browser */ }
+  }
+  f.state = "receiving";
+  f.meta.textContent = fmtSize(f.size) + " · receiving…";
+  f.progress = cardBar(f.li);
+  f.stopBtn = cardButton(f.li, "Stop", "", () => { sendFrameFor(s, { t: "f-stop", id: f.id }); abortFile(f, "stopped"); });
+  sendFrameFor(s, { t: "f-ok", id: f.id });
+}
+function abortFile(f, why, s) {
+  if (f.state === "done" || f.state === "failed") return;
+  f.state = "failed";
+  f.parts = []; f.buf = [];
+  try { f.writer?.abort(); } catch {}
+  f.meta.textContent = fmtSize(f.size) + " · " + why;
+  f.stopBtn?.remove();
+  if (s) sendFrameFor(s, { t: "f-stop", id: f.id });
+}
+async function finishFile(f) {
+  f.state = "done";
+  f.stopBtn?.remove();
+  if (f.writer) {
+    try { await f.writing; await f.writer.close(); } catch { f.meta.textContent = fmtSize(f.size) + " · couldn't save"; return; }
+    f.meta.textContent = fmtSize(f.size) + ` · saved as ${f.savedTo} ✓`;
+    return;
+  }
+  if (f.buf.length) { f.parts.push(new Blob(f.buf)); f.buf = []; }
+  const type = sniff(f.head || new Uint8Array());
+  const blob = new Blob(f.parts, { type: type.mime });
+  f.parts = [];
+  const url = URL.createObjectURL(blob);
+  fileUrls.push(url);
+  f.meta.textContent = fmtSize(f.size) + " · received ✓";
+  f.li.querySelector(".f-bar")?.remove();
+  if (type.kind === "image" || type.kind === "video") {
+    const box = document.createElement("div"); box.className = "f-media blurred";
+    const cover = document.createElement("button"); cover.type = "button"; cover.className = "f-cover";
+    cover.textContent = type.kind === "image" ? "Photo hidden · tap to view" : "▶ Video hidden · tap to show";
+    if (type.kind === "image") {
+      const img = new Image(); img.alt = "Photo from your chat partner"; img.src = url; img.decoding = "async";
+      box.append(img, cover);
+      cover.addEventListener("click", () => { box.classList.remove("blurred"); cover.remove(); });
+    } else {
+      box.append(cover);
+      cover.addEventListener("click", () => {
+        const v = document.createElement("video"); v.src = url; v.controls = true; v.playsInline = true; v.preload = "metadata";
+        box.classList.remove("blurred"); cover.replaceWith(v);
+      });
+    }
+    f.li.append(box);
+  }
+  const a = document.createElement("a"); a.className = "f-btn"; a.href = url; a.download = f.name; a.textContent = "Save";
+  a.rel = "noopener";
+  if (RISKY_EXT.test(f.name)) a.addEventListener("click", (e) => { if (!confirm(`"${f.name}" can run programs on your device. Only open it if you trust where it came from. Save anyway?`)) e.preventDefault(); });
+  f.li.append(a);
+}
+function stopAllFiles(s) {
+  for (const f of s.outFiles?.values() || []) if (f.state === "offered" || f.state === "sending") { f.state = "cancelled"; f.meta.textContent = fmtSize(f.size) + " · chat ended"; f.cancelBtn?.remove(); }
+  for (const f of s.inFiles?.values() || []) if (f.state === "offered" || f.state === "receiving") { f.state = "failed"; f.parts = []; f.buf = []; try { f.writer?.abort(); } catch {} f.meta.textContent = fmtSize(f.size) + " · chat ended"; f.li.querySelectorAll(".f-btn").forEach((b) => b.remove()); }
+  // Files that finished stay viewable until the next chat starts.
+}
+// Received files stay viewable until the next chat starts, then are freed.
+const fileUrls = [];
+function freeFileUrls() { for (const u of fileUrls.splice(0)) URL.revokeObjectURL(u); }
+
+{
+  const picker = $("[data-file-input]");
+  $("[data-attach]").addEventListener("click", () => { if (canSendFiles()) picker.click(); });
+  picker.addEventListener("change", () => { for (const file of [...picker.files].slice(0, 5)) offerFile(file); picker.value = ""; });
+  const log = $("#s-chat");
+  log.addEventListener("dragover", (e) => { if (S?.transport && !S.ended && e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); log.classList.add("drop"); } });
+  log.addEventListener("dragleave", () => log.classList.remove("drop"));
+  log.addEventListener("drop", (e) => { log.classList.remove("drop"); if (!e.dataTransfer?.files?.length) return; e.preventDefault(); for (const file of [...e.dataTransfer.files].slice(0, 5)) offerFile(file); });
+}

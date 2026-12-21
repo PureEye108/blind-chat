@@ -320,7 +320,7 @@ body { background: radial-gradient(120% 80% at 50% 0%, #10131a 0%, var(--ink) 60
 @media (prefers-reduced-motion: reduce) {
   .vault-ring .ring-bits.a, .vault-ring .ring-bits.b, .vault.spin .vault-lock, .listen.on::before { animation: none; }
 }
-.seal b.mono { white-space: nowrap; }
+.seal b.mono { white-space: nowrap; font-size: 12px; letter-spacing: .02em; }
 .searching .vault { width: 190px; height: 190px; }
 
 /* who's waiting + languages */
@@ -390,3 +390,29 @@ body { background: radial-gradient(120% 80% at 50% 0%, #10131a 0%, var(--ink) 60
 .prose a { color: var(--accent); }
 .prose a.btn { display: block; text-align: center; text-decoration: none; color: var(--ink); margin-top: 6px; }
 .fine a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+
+/* ---------- security ---------- */
+.sys.warn { background: rgba(255, 80, 80, .14); box-shadow: inset 0 0 0 1.5px var(--danger); color: var(--text); border-radius: 12px; padding: 12px; text-align: left; font-size: 14px; }
+.sys.warn button { margin: 8px 6px 0 0; }
+.pw-hint { display: block; min-height: 18px; font: 500 12px var(--sans); color: var(--muted); margin-top: 4px; }
+.pw-hint[data-level="weak"] { color: var(--danger); }
+.pw-hint[data-level="strong"] { color: var(--ok); }
+
+/* ---------- files ---------- */
+.composer .attach { flex: none; width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--panel-2); color: var(--text); font-size: 20px; cursor: pointer; box-shadow: inset 0 0 0 1px var(--line); }
+.composer .attach:disabled { opacity: .4; cursor: default; }
+.file-card { display: grid; gap: 6px; min-width: 220px; white-space: normal; }
+.file-card .f-name { font-weight: 650; overflow-wrap: anywhere; }
+.file-card .f-meta { font-size: 13px; opacity: .8; }
+.file-card .f-warn { font-size: 13px; color: var(--danger); }
+.file-card .f-bar { height: 6px; border-radius: 3px; background: rgba(127,127,127,.25); overflow: hidden; }
+.file-card .f-bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.file-card .f-btn { justify-self: start; display: inline-block; padding: 6px 14px; border-radius: 999px; border: 0; cursor: pointer; font: 600 14px var(--sans); background: rgba(127,127,127,.2); color: inherit; text-decoration: none; }
+.file-card .f-btn.primary { background: var(--accent); color: var(--accent-ink); }
+.file-card button.f-btn + button.f-btn { margin-left: 6px; }
+.f-media { position: relative; border-radius: 12px; overflow: hidden; max-width: 100%; }
+.f-media img, .f-media video { display: block; max-width: 100%; max-height: 60vh; }
+.f-media.blurred img { filter: blur(28px) saturate(.6); transform: scale(1.1); }
+.f-media.blurred { min-height: 120px; background: rgba(127,127,127,.18); }
+.f-cover { position: absolute; inset: 0; width: 100%; border: 0; cursor: pointer; background: rgba(0,0,0,.35); color: #fff; font: 600 15px var(--sans); }
+#s-chat.drop { outline: 2px dashed var(--accent); outline-offset: -8px; }

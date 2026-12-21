@@ -45,6 +45,55 @@ def wait_ready(page):
     expect(page.locator("[data-input]")).to_be_enabled(timeout=20000)
 
 
+def file_test(sender, receiver, label, big_mb):
+    """Send a photo (accept, blurred, tap to view), a binary file (accept, check every byte), and a declined file."""
+    import hashlib, os, struct, zlib, tempfile
+    d = tempfile.mkdtemp()
+    # a real 64x48 PNG
+    raw = b"".join(b"\x00" + bytes([(x * 4) % 256, (y * 5) % 256, 180] * 1)[0:3] * 1 for y in range(48) for x in range(1))  # placeholder, replaced below
+    rows = b"".join(b"\x00" + b"".join(bytes([(x * 4) % 256, (y * 5) % 256, 180]) for x in range(64)) for y in range(48))
+    def chunk(t, data): return struct.pack(">I", len(data)) + t + data + struct.pack(">I", zlib.crc32(t + data) & 0xffffffff)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 48, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    photo = os.path.join(d, "sunset.png"); open(photo, "wb").write(png)
+    blob = os.urandom(big_mb * 1024 * 1024 + 12345)
+    big = os.path.join(d, "notes.bin"); open(big, "wb").write(blob)
+    risky = os.path.join(d, "free-gift.exe"); open(risky, "wb").write(b"MZ" + os.urandom(100))
+
+    sender.set_input_files("[data-file-input]", photo)
+    card = receiver.locator(".file-card.them").last
+    expect(card).to_contain_text("sunset.png", timeout=15000)
+    expect(card).to_contain_text("wants to send you this")
+    card.locator("button", has_text="Accept").click()
+    expect(card).to_contain_text("received", timeout=30000)
+    expect(card.locator(".f-media.blurred img")).to_have_count(1)
+    card.locator(".f-cover").click()
+    expect(card.locator(".f-media.blurred")).to_have_count(0)
+    w = card.locator(".f-media img").evaluate("i => i.decode().then(() => i.naturalWidth)")
+    assert w == 64, w
+    expect(sender.locator(".file-card.me").last).to_contain_text("sent ✓", timeout=15000)
+
+    sender.set_input_files("[data-file-input]", big)
+    card = receiver.locator(".file-card.them").last
+    expect(card).to_contain_text("notes.bin", timeout=15000)
+    card.locator("button", has_text="Accept").click()
+    expect(card).to_contain_text("received", timeout=240000)
+    with receiver.expect_download() as dl:
+        card.locator("a.f-btn", has_text="Save").click()
+    saved = os.path.join(d, "saved.bin")
+    dl.value.save_as(saved)
+    assert dl.value.suggested_filename == "notes.bin", dl.value.suggested_filename
+    assert hashlib.sha256(open(saved, "rb").read()).hexdigest() == hashlib.sha256(blob).hexdigest(), "file arrived changed"
+    assert card.locator(".f-media").count() == 0, "a binary file must not be shown as media"
+
+    sender.set_input_files("[data-file-input]", risky)
+    card = receiver.locator(".file-card.them").last
+    expect(card).to_contain_text("free-gift.exe", timeout=15000)
+    expect(card.locator(".f-warn")).to_be_visible()
+    card.locator("button", has_text="Decline").click()
+    expect(sender.locator(".file-card.me").last).to_contain_text("they declined", timeout=15000)
+    print(f"ok  files ({label}): photo blurred until tapped, {big_mb} MB file arrived byte-perfect, risky file warned and declined")
+
+
 def main():
     import os
     os.makedirs(SHOTS, exist_ok=True)
@@ -138,7 +187,7 @@ def main():
         print("ok  waiting list shows random name + language; picking a person connects to them")
         code_a = a.inner_text("[data-safety]")
         code_b = b.inner_text("[data-safety]")
-        assert code_a == code_b and len(code_a) == 14, (code_a, code_b)
+        assert code_a == code_b and len(code_a) == 29, (code_a, code_b)
         expect(a.locator("[data-link-state]")).to_contain_text("peer-to-peer", timeout=10000)
         print("ok  matched, same safety code", code_a, "| link:", a.inner_text("[data-link-state]"))
         send(a, "hey, anyone there?")
@@ -157,6 +206,9 @@ def main():
         assert len(a.input_value("[data-input]")) == 1000
         a.fill("[data-input]", "")
         print("ok  P2P messages both ways")
+        file_test(a, b, "direct", 20)
+        a.screenshot(path=f"{SHOTS}/05c-files.png")
+        b.screenshot(path=f"{SHOTS}/05d-files-other-side.png")
 
         # --- Keep in touch: both agree -> saved in each other's contacts ---
         a.click("[data-action=keep]")
@@ -191,6 +243,7 @@ def main():
         send(b, "still encrypted?")
         expect(a.locator(".msg.them")).to_have_text("still encrypted?", timeout=10000)
         print("ok  relay mode both ways")
+        file_test(b, a, "relay", 2)
 
         # --- Report (also blocks) ---
         b.click("[data-action=report]")

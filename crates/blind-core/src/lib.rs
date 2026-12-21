@@ -27,6 +27,10 @@ pub mod wasm;
 
 /// Longest chat message, in characters.
 pub const MAX_MESSAGE_CHARS: usize = 1000;
+/// Largest frame: one 32 KiB file piece, base64-encoded, with room for its JSON wrapper.
+pub const MAX_BULK_FRAME: usize = 48 * 1024;
+/// Encrypted frames are padded to a multiple of this many bytes.
+const PAD_BLOCK: usize = 256;
 /// Protocol label mixed into every key derivation.
 const LABEL: &[u8] = b"blindchat/v1";
 
@@ -106,12 +110,78 @@ fn stretch(username: &str, password: &str) -> Result<[u8; 32], Error> {
 /// Both account keys from one Argon2id run: the login signing key, and the
 /// vault key that encrypts the contact list stored on the server.
 pub fn derive_account_keys(username: &str, password: &str) -> Result<(SigningKey, [u8; 32]), Error> {
+    let (login, vault, mut id) = derive_all_keys(username, password)?;
+    id.zeroize();
+    Ok((login, vault))
+}
+
+/// All three account keys from one Argon2id run: login key, vault key, and the seed of
+/// the chat identity key (see [`identity_sign`]). The identity key is separate from the
+/// login key, so a device that keeps it for chats can never log in or delete the account
+/// with it.
+pub fn derive_all_keys(username: &str, password: &str) -> Result<(SigningKey, [u8; 32], [u8; 32]), Error> {
     let mut seed = stretch(username, password)?;
     let login = SigningKey::from_bytes(&seed);
+    let hk = Hkdf::<Sha256>::new(None, &seed);
     let mut vault = [0u8; 32];
-    Hkdf::<Sha256>::new(None, &seed).expand(b"blindchat/v1/vault", &mut vault).map_err(|_| Error::BadKey)?;
+    hk.expand(b"blindchat/v1/vault", &mut vault).map_err(|_| Error::BadKey)?;
+    let mut identity = [0u8; 32];
+    hk.expand(b"blindchat/v1/identity", &mut identity).map_err(|_| Error::BadKey)?;
     seed.zeroize();
-    Ok((login, vault))
+    Ok((login, vault, identity))
+}
+
+// ---------------------------------------------------------------------------
+// Chat identity: proves "this is the same person as last time"
+// ---------------------------------------------------------------------------
+
+fn b64_32(s: &str) -> Result<[u8; 32], Error> {
+    B64.decode(s).ok().and_then(|v| v.try_into().ok()).ok_or(Error::BadKey)
+}
+
+fn identity_message(binding: &[u8; 32], signer_is_initiator: bool) -> Vec<u8> {
+    let mut m = Vec::with_capacity(64);
+    m.extend_from_slice(LABEL);
+    m.extend_from_slice(if signer_is_initiator { b"/identity/i/" } else { b"/identity/r/" });
+    m.extend_from_slice(binding);
+    m
+}
+
+/// Public half of a chat identity key (base64), from its secret seed (base64).
+pub fn identity_public(secret_b64: &str) -> Result<String, Error> {
+    let mut seed = b64_32(secret_b64)?;
+    let key = SigningKey::from_bytes(&seed);
+    seed.zeroize();
+    Ok(B64.encode(key.verifying_key().to_bytes()))
+}
+
+/// Signs this chat's channel binding with the identity key. The binding comes from the
+/// chat's own shared secret, so the signature is worthless in any other chat: someone
+/// in the middle can't pass it along.
+pub fn identity_sign(secret_b64: &str, binding_b64: &str, signer_is_initiator: bool) -> Result<String, Error> {
+    let mut seed = b64_32(secret_b64)?;
+    let key = SigningKey::from_bytes(&seed);
+    seed.zeroize();
+    let binding = b64_32(binding_b64)?;
+    Ok(B64.encode(key.sign(&identity_message(&binding, signer_is_initiator)).to_bytes()))
+}
+
+/// Checks the other person's identity signature for this chat.
+pub fn identity_verify(public_b64: &str, binding_b64: &str, signer_is_initiator: bool, signature_b64: &str) -> bool {
+    let (Ok(pk), Ok(binding)) = (b64_32(public_b64), b64_32(binding_b64)) else { return false };
+    let Ok(pk) = VerifyingKey::from_bytes(&pk) else { return false };
+    let Some(sig) = B64.decode(signature_b64).ok().and_then(|v| <[u8; 64]>::try_from(v).ok()) else { return false };
+    pk.verify_strict(&identity_message(&binding, signer_is_initiator), &Signature::from_bytes(&sig)).is_ok()
+}
+
+/// Short fingerprint of an identity key for people to read, e.g. `"3FA2 90C1 77BE 04D5"`.
+pub fn identity_fingerprint(public_b64: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(LABEL);
+    h.update(b"/fingerprint/");
+    h.update(public_b64.as_bytes());
+    let d = h.finalize();
+    d[..8].chunks(2).map(|c| format!("{:02X}{:02X}", c[0], c[1])).collect::<Vec<_>>().join(" ")
 }
 
 /// Encrypts the contact list (or any small private note) with the vault key.
@@ -222,6 +292,8 @@ struct Channel {
     send_ctr: u64,
     recv_ctr: u64,
     safety: String,
+    binding: [u8; 32],
+    initiator: bool,
 }
 
 /// One end-to-end encrypted chat with one person.
@@ -286,9 +358,13 @@ impl ChatSession {
         let send = ChaCha20Poly1305::new(Key::from_slice(send_k));
         let recv = ChaCha20Poly1305::new(Key::from_slice(recv_k));
         okm.zeroize();
+        // A value only the two ends of this chat can compute, used to tie identity
+        // signatures to this chat.
+        let mut binding = [0u8; 32];
+        hk.expand(b"blindchat/v1/binding", &mut binding).map_err(|_| Error::BadKey)?;
 
         let safety = safety_code(&transcript);
-        self.channel = Some(Channel { send, recv, send_ctr: 0, recv_ctr: 0, safety: safety.clone() });
+        self.channel = Some(Channel { send, recv, send_ctr: 0, recv_ctr: 0, safety: safety.clone(), binding, initiator });
         Ok(safety)
     }
 
@@ -300,19 +376,44 @@ impl ChatSession {
         self.channel.as_ref().map(|c| c.safety.clone())
     }
 
+    /// This chat's channel binding (base64) and whether we are the initiator.
+    pub fn binding_b64(&self) -> Option<(String, bool)> {
+        self.channel.as_ref().map(|c| (B64.encode(c.binding), c.initiator))
+    }
+
     /// Encrypts one frame (already-checked UTF-8 JSON from the app).
     /// Output: 8-byte counter || ciphertext+tag.
     pub fn encrypt_frame(&mut self, frame: &str) -> Result<Vec<u8>, Error> {
         if frame.len() > MAX_MESSAGE_CHARS * 4 + 256 {
             return Err(Error::TooLong);
         }
+        self.seal(frame)
+    }
+
+    /// Encrypts a larger frame: one piece of a file the receiver has accepted.
+    /// Same keys, counters and padding as messages; only the size limit differs.
+    pub fn encrypt_bulk_frame(&mut self, frame: &str) -> Result<Vec<u8>, Error> {
+        if frame.len() > MAX_BULK_FRAME {
+            return Err(Error::TooLong);
+        }
+        self.seal(frame)
+    }
+
+    fn seal(&mut self, frame: &str) -> Result<Vec<u8>, Error> {
         let ch = self.channel.as_mut().ok_or(Error::NotReady)?;
-        ch.send_ctr += 1;
+        ch.send_ctr = ch.send_ctr.checked_add(1).ok_or(Error::NotReady)?;
         let ctr = ch.send_ctr.to_le_bytes();
+        // Hide the length: every frame is padded with spaces to a multiple of PAD_BLOCK
+        // bytes, so "ok", a typing signal and a short sentence all look the same on the
+        // wire. (Frames are JSON, which ignores trailing spaces.)
+        let mut padded = Vec::with_capacity(frame.len() + PAD_BLOCK);
+        padded.extend_from_slice(frame.as_bytes());
+        padded.resize(frame.len().div_ceil(PAD_BLOCK).max(1) * PAD_BLOCK, b' ');
         let ct = ch
             .send
-            .encrypt(&nonce(&ctr), Payload { msg: frame.as_bytes(), aad: LABEL })
+            .encrypt(&nonce(&ctr), Payload { msg: padded.as_slice(), aad: LABEL })
             .map_err(|_| Error::Decrypt)?;
+        padded.zeroize();
         let mut out = Vec::with_capacity(8 + ct.len());
         out.extend_from_slice(&ctr);
         out.extend_from_slice(&ct);
@@ -322,7 +423,7 @@ impl ChatSession {
     /// Decrypts one frame from the other person. Rejects replays and reordering.
     pub fn decrypt_frame(&mut self, data: &[u8]) -> Result<String, Error> {
         let ch = self.channel.as_mut().ok_or(Error::NotReady)?;
-        if data.len() < 8 + 16 {
+        if data.len() < 8 + 16 || data.len() > 8 + MAX_BULK_FRAME + PAD_BLOCK + 16 {
             return Err(Error::Decrypt);
         }
         let ctr_bytes: [u8; 8] = data[..8].try_into().unwrap();
@@ -335,7 +436,9 @@ impl ChatSession {
             .decrypt(&nonce(&ctr_bytes), Payload { msg: &data[8..], aad: LABEL })
             .map_err(|_| Error::Decrypt)?;
         ch.recv_ctr = ctr;
-        String::from_utf8(pt).map_err(|_| Error::NotText)
+        let mut text = String::from_utf8(pt).map_err(|_| Error::NotText)?;
+        text.truncate(text.trim_end_matches(' ').len());
+        Ok(text)
     }
 
     /// Wipes the keys. The chat can't be decrypted afterwards.
@@ -351,14 +454,16 @@ fn nonce(ctr: &[u8; 8]) -> Nonce {
     *Nonce::from_slice(&n)
 }
 
-/// Three groups of four digits from the key transcript, e.g. `"4821 0937 6650"`.
+/// Six groups of four digits from the key transcript, e.g. `"4821 0937 6650 1184 0029 7731"`.
+/// 24 digits: long enough that nobody sitting in the middle can search, while the chat
+/// is being set up, for keys that make both sides show the same code.
 fn safety_code(transcript: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(LABEL);
     h.update(b"/safety/");
     h.update(transcript);
     let d = h.finalize();
-    let groups: Vec<String> = (0..3)
+    let groups: Vec<String> = (0..6)
         .map(|i| {
             let v = u32::from_le_bytes(d[i * 4..i * 4 + 4].try_into().unwrap()) % 10_000;
             format!("{v:04}")
@@ -450,7 +555,7 @@ mod tests {
         let sa = a.complete(&pb, true).unwrap();
         let sb = b.complete(&pa, false).unwrap();
         assert_eq!(sa, sb, "both sides see the same safety code");
-        assert_eq!(sa.len(), 14);
+        assert_eq!(sa.len(), 29);
 
         let c1 = a.encrypt_frame("hello").unwrap();
         let c2 = a.encrypt_frame("second").unwrap();
@@ -503,5 +608,87 @@ mod tests {
         assert_eq!(coarse_area(51.5074, -0.1278), "gcp");
         assert_eq!(coarse_area(21.0278, 105.8342), "w7e");
         assert_eq!(coarse_area(13.7563, 100.5018), "w4r");
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    fn pair() -> (ChatSession, ChatSession) {
+        let (mut a, mut b) = (ChatSession::new(), ChatSession::new());
+        let (pa, pb) = (a.my_public_b64(), b.my_public_b64());
+        let ca = a.complete(&pb, true).unwrap();
+        let cb = b.complete(&pa, false).unwrap();
+        assert_eq!(ca, cb);
+        assert_eq!(ca.len(), 29, "24 digits in 6 groups: {ca}");
+        (a, b)
+    }
+
+    #[test]
+    fn frames_hide_their_length() {
+        let (mut a, mut b) = pair();
+        let short = a.encrypt_frame(r#"{"t":"typing"}"#).unwrap();
+        let medium = a.encrypt_frame(&format!(r#"{{"t":"msg","body":"{}"}}"#, "x".repeat(150))).unwrap();
+        assert_eq!(short.len(), medium.len());
+        assert_eq!(short.len(), 8 + 256 + 16);
+        assert_eq!(b.decrypt_frame(&short).unwrap(), r#"{"t":"typing"}"#);
+        let long = a.encrypt_frame(&format!(r#"{{"t":"msg","body":"{}"}}"#, "y".repeat(300))).unwrap();
+        assert_eq!(long.len(), 8 + 512 + 16);
+    }
+
+    #[test]
+    fn identity_is_bound_to_the_chat() {
+        let (_, _, id) = derive_all_keys("alice", "pw").unwrap();
+        let (login, _, _) = derive_all_keys("alice", "pw").unwrap();
+        let secret = B64.encode(id);
+        let public = identity_public(&secret).unwrap();
+        assert_ne!(public, public_key_b64(&login), "identity key is not the login key");
+
+        let (a, b) = pair();
+        let (bind_a, init_a) = a.binding_b64().unwrap();
+        let (bind_b, init_b) = b.binding_b64().unwrap();
+        assert_eq!(bind_a, bind_b);
+        assert!(init_a && !init_b);
+        let sig = identity_sign(&secret, &bind_a, true).unwrap();
+        assert!(identity_verify(&public, &bind_b, true, &sig));
+        assert!(!identity_verify(&public, &bind_b, false, &sig), "can't be reflected back");
+
+        // Someone in the middle runs two different chats: the signature from one
+        // does not verify in the other.
+        let (c, _) = pair();
+        let (other_binding, _) = c.binding_b64().unwrap();
+        assert!(!identity_verify(&public, &other_binding, true, &sig));
+        assert_eq!(identity_fingerprint(&public).len(), 19);
+    }
+
+    #[test]
+    fn tampering_and_replay_are_refused() {
+        let (mut a, mut b) = pair();
+        let f = a.encrypt_frame("{}").unwrap();
+        let mut bad = f.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert_eq!(b.decrypt_frame(&bad), Err(Error::Decrypt));
+        assert!(b.decrypt_frame(&f).is_ok());
+        assert_eq!(b.decrypt_frame(&f), Err(Error::Replay));
+    }
+}
+
+#[cfg(test)]
+mod bulk_tests {
+    use super::*;
+    #[test]
+    fn file_pieces_fit_and_round_trip() {
+        let (mut a, mut b) = (ChatSession::new(), ChatSession::new());
+        let (pa, pb) = (a.my_public_b64(), b.my_public_b64());
+        a.complete(&pb, true).unwrap();
+        b.complete(&pa, false).unwrap();
+        let piece = B64.encode(vec![7u8; 32 * 1024]);
+        let frame = format!(r#"{{"t":"f-chunk","id":"0123456789abcdef","i":123456,"d":"{piece}"}}"#);
+        assert!(a.encrypt_frame(&frame).is_err(), "messages keep their small limit");
+        let ct = a.encrypt_bulk_frame(&frame).unwrap();
+        assert!(ct.len() < 64 * 1024, "fits one data-channel message: {}", ct.len());
+        assert_eq!(b.decrypt_frame(&ct).unwrap(), frame);
+        assert!(a.encrypt_bulk_frame(&"x".repeat(MAX_BULK_FRAME + 1)).is_err());
     }
 }

@@ -47,22 +47,39 @@ impl Keys {
         m.verify_slice(&tag).is_ok()
     }
 
-    /// `base64url(username|expiry).tag`
-    pub fn make_session(&self, username: &str, now: u64) -> String {
-        let body = B64U.encode(format!("{username}|{}", now + SESSION_SECS));
+    /// `base64url(username|expiry|epoch).tag`. The epoch is the account's session
+    /// counter: "log out everywhere" raises it, which cancels every older token.
+    pub fn make_session(&self, username: &str, epoch: u64, now: u64) -> String {
+        let body = B64U.encode(format!("{username}|{}|{epoch}", now + SESSION_SECS));
         let tag = self.mac("session", &body);
         format!("{body}.{tag}")
     }
 
-    /// Returns the username if the token is genuine and not expired.
-    pub fn check_session(&self, token: &str, now: u64) -> Option<String> {
+    /// Returns (username, epoch) if the token is genuine and not expired.
+    /// The caller must still check the epoch against the account.
+    pub fn check_session(&self, token: &str, now: u64) -> Option<(String, u64)> {
+        if token.len() > 512 {
+            return None;
+        }
         let (body, tag) = token.split_once('.')?;
         if !self.check_mac("session", body, tag) {
             return None;
         }
         let raw = String::from_utf8(B64U.decode(body).ok()?).ok()?;
-        let (user, exp) = raw.rsplit_once('|')?;
-        (exp.parse::<u64>().ok()? > now).then(|| user.to_string())
+        let mut parts = raw.split('|');
+        let user = parts.next()?;
+        let exp = parts.next()?.parse::<u64>().ok()?;
+        let epoch = match parts.next() {
+            Some(e) => e.parse::<u64>().ok()?,
+            None => 0, // tokens made before epochs existed
+        };
+        (exp > now && parts.next().is_none()).then(|| (user.to_string(), epoch))
+    }
+
+    /// Opaque key for a rate-limit counter or a used login challenge. Keyed, so the
+    /// database never holds a raw IP address, username or challenge.
+    pub fn limit_key(&self, kind: &str, id: &str, window: u64) -> String {
+        self.mac("limit", &format!("{kind}|{id}|{window}"))
     }
 
     /// A one-time challenge bound to the username, valid for two minutes.
@@ -131,8 +148,9 @@ mod tests {
     #[test]
     fn sessions() {
         let k = Keys::from_secret("s3cret");
-        let t = k.make_session("alice", 1000);
-        assert_eq!(k.check_session(&t, 1001).as_deref(), Some("alice"));
+        let t = k.make_session("alice", 3, 1000);
+        assert_eq!(k.check_session(&t, 1001), Some(("alice".to_string(), 3)));
+        assert_ne!(k.limit_key("login", "alice", 1), k.limit_key("login", "alice", 2));
         assert!(k.check_session(&t, 1000 + SESSION_SECS + 1).is_none());
         let other = Keys::from_secret("other");
         assert!(other.check_session(&t, 1001).is_none());

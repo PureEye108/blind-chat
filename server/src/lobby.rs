@@ -130,7 +130,13 @@ const MAX_CALLS: usize = 10;
 pub struct Lobby {
     state: State,
     env: Env,
+    /// Bytes each connection has sent through the relay. Files are meant to go
+    /// device-to-device; this keeps the relay from being used to move huge files.
+    relay_used: std::cell::RefCell<std::collections::HashMap<String, usize>>,
 }
+
+/// Most a single connection may send through the relay (text and files together).
+const RELAY_BUDGET: usize = 128 * 1024 * 1024;
 
 fn rand_id() -> String {
     let mut b = [0u8; 12];
@@ -308,7 +314,7 @@ impl Lobby {
 
 impl DurableObject for Lobby {
     fn new(state: State, env: Env) -> Self {
-        Self { state, env }
+        Self { state, env, relay_used: Default::default() }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
@@ -552,6 +558,15 @@ impl DurableObject for Lobby {
                     me.p2p = true;
                     Lobby::save(&ws, &me);
                 }
+                if t == "relay" {
+                    let mut used = self.relay_used.borrow_mut();
+                    let n = used.entry(me.id.clone()).or_insert(0);
+                    *n += text.len();
+                    if *n > RELAY_BUDGET {
+                        send(&ws, json!({"t":"error","msg":"relay limit"}));
+                        return Ok(());
+                    }
+                }
                 let data = msg.get("data").cloned().unwrap_or(Value::Null);
                 send(&pws, json!({"t": t, "data": data}));
             }
@@ -562,6 +577,9 @@ impl DurableObject for Lobby {
     }
 
     async fn websocket_close(&self, ws: WebSocket, _code: usize, _reason: String, _clean: bool) -> Result<()> {
+        if let Some(c) = Lobby::conn(&ws) {
+            self.relay_used.borrow_mut().remove(&c.id);
+        }
         if let Some(mut me) = Lobby::conn(&ws) {
             let notify = !me.p2p;
             self.drop_call(&mut me);
