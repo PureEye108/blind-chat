@@ -3,7 +3,8 @@
 // This file only handles screens, the network, and WebRTC.
 
 import { avatarSVG, isValid as validAvatar, PRESETS, PARTS, decode as decodeAvatar, encode as encodeAvatar, randomCustom } from "./avatar.js";
-import init, { Account, Chat, checkText, coarseArea, sealVault, openVault, identityPublic, identitySign, identityVerify, identityFingerprint } from "./pkg/blind_core.js";
+import { tr, initI18n, setLang, LANGS, savedChoice } from "./i18n.js";
+import init, { Account, Chat, checkText, coarseArea, sealVault, openVault, identityPublic, identitySign, identityVerify, identityFingerprint, mailboxPublic, mailSeal, mailOpen, identitySignNote, identityVerifyNote } from "./pkg/blind_core.js";
 
 // ---------------------------------------------------------------------------
 // Config: same origin on the web; the deployed address inside the desktop/mobile apps.
@@ -71,6 +72,10 @@ const alias = () => {
 // Screens
 // ---------------------------------------------------------------------------
 let current = "welcome";
+// Screens where Chat ID requests still come in.
+const LISTEN_SCREENS = ["home", "chat", "group"];
+// The group chat in progress, if any (see "Group chat" below).
+let G = null;
 let aroundTimer = null;
 const history = [];
 function show(name, { push = true } = {}) {
@@ -79,7 +84,11 @@ function show(name, { push = true } = {}) {
   for (const s of $$("[data-screen]")) s.hidden = s.id !== "s-" + name;
   window.scrollTo(0, 0);
   clearInterval(aroundTimer);
-  if (name === "home") { renderHome(); startListener(); loadAround(); aroundTimer = setInterval(loadAround, 15000); }
+  if (name === "home") {
+    renderHome(); startListener(); loadAround(); loadOnline(); loadInbox();
+    aroundTimer = setInterval(() => { loadAround(); loadOnline(); loadInbox(); }, 30000);
+  }
+  if (name === "chat" || name === "home") renderChatTabs();
   if (name === "profile") loadProfileForm();
   if (name === "avatar") openAvatarEditor();
   if (name === "settings") {
@@ -87,6 +96,7 @@ function show(name, { push = true } = {}) {
     $("#opt-translate").checked = translateOn();
     $("#opt-hide-ip").checked = hideIpOn();
     $("#opt-allow-id").checked = store.get("allowId", true) !== false;
+    renderMailboxSettings();
   }
 }
 function back() {
@@ -100,7 +110,7 @@ document.addEventListener("click", (e) => {
   const start = e.target.closest("[data-start]");
   if (start) { startSearch(start.dataset.start); return; }
   const act = e.target.closest("[data-action]");
-  if (act) actions[act.dataset.action]?.(act);
+  if (act) { if (A && (current === "chat" || current === "search")) S = A; actions[act.dataset.action]?.(act); }
 });
 
 // ---------------------------------------------------------------------------
@@ -188,6 +198,7 @@ function signedIn(username, token, chatId) {
 
 function signOut(showWelcome = true) {
   stopListener();
+  leaveGroup();
   store.del("token");
   store.del("user");
   store.del("chatId");
@@ -195,7 +206,13 @@ function signOut(showWelcome = true) {
   store.del("idKey");
   store.del("contacts");
   store.del("recent");
-  endChat("left", { silent: true });
+  store.del("talked");
+  store.del("inbox");
+  store.del("online");
+  store.del("keepTalked");
+  stopOnline();
+  for (const c of [...CHATS]) { S = c; endChat("left", { silent: true }); }
+  A = null; S = null;
   history.length = 0;
   if (showWelcome) show("welcome", { push: false });
   else { show("login", { push: false }); }
@@ -206,6 +223,9 @@ function signOut(showWelcome = true) {
 // ---------------------------------------------------------------------------
 function renderHome() {
   $("[data-username]").textContent = "@" + (store.get("user") || "");
+  renderHomeOnline();
+  renderTalked();
+  renderInbox();
   $("[data-chat-id]").textContent = store.get("chatId") || "····-····";
   renderContacts();
   $("[data-my-avatar]").innerHTML = avatarSVG(myAvatar(), 52, "Your avatar");
@@ -273,8 +293,18 @@ $("#opt-hide-ip").addEventListener("change", (e) => {
  *   pendingCandidates: any[], sent: number, received: number
  * }} */
 let S = null;
+// Several chats can be open at once. CHATS holds every chat of this login (live or ended);
+// A is the one on screen. S is the chat the code is working on right now: callbacks switch
+// S to their own chat first with use(), so each chat's messages land in its own log.
+// Nothing here is saved: the list is gone when you log out or close the page.
+const CHATS = [];
+let A = null;
+const MAX_LIVE_CHATS = 6;
+function use(s) { if (!s || !CHATS.includes(s)) return false; S = s; return true; }
+const liveChats = () => CHATS.filter((c) => !c.ended);
+function searchStatus(text) { if (S === A) $("[data-search-status]").textContent = text; }
 
-async function startSearch(mode, { target = null, ws: givenWs = null, chat: givenChat = null, peerId = null, pick = null } = {}) {
+async function startSearch(mode, { target = null, user = null, ws: givenWs = null, chat: givenChat = null, peerId = null, pick = null } = {}) {
   if (mode === "date") {
     const p = store.get("profile");
     if (!p?.gender || !p?.seek?.length || !p?.age) {
@@ -284,19 +314,20 @@ async function startSearch(mode, { target = null, ws: givenWs = null, chat: give
       return;
     }
   }
-  endChat("left", { silent: true });
-  if (!givenWs) stopListener();
+  if (liveChats().length >= MAX_LIVE_CHATS) {
+    toast(tr("You have {0} chats open. Close one first.", MAX_LIVE_CHATS));
+    try { givenWs?.close(1000); } catch {}
+    return;
+  }
   const chat = givenChat || new Chat();
-  S = {
-    mode, ws: null, chat, initiator: false, ticket: null, pc: null, dc: null, transport: null,
-    ended: false, peerP2P: false, iSentP2P: false, name: peerId || target || alias(), widenTimer: null, p2pTimer: null,
-    pendingCandidates: [], sent: 0, received: 0, target, callTimer: null,
-    pick, myAlias: null, peerLangs: [], peerTranslate: false,
-  };
+  S = newSession({
+    mode, chat, name: peerId || (user ? "@" + user : null) || target || alias(), target, targetUser: user, pick,
+  });
+  A = S;
   $("#s-search").classList.toggle("date-mode", mode === "date");
   $("#s-search .vault-lock use").setAttribute("href", mode === "date" ? "#i-heart" : "#i-lock");
   $("[data-search-title]").textContent =
-    mode === "date" ? "Looking for a match…" : mode === "direct" ? (target ? `Calling ${target}…` : "Opening a private line…") : pick ? `Connecting you with ${pick}…` : "Looking for someone…";
+    mode === "date" ? "Looking for a match…" : mode === "direct" ? (user ? tr("Calling {0}…", "@" + user) : target ? tr("Calling {0}…", target) : "Opening a private line…") : pick ? `Connecting you with ${pick}…` : "Looking for someone…";
   $("[data-search-status]").textContent = "Connecting";
   show("search", { push: current !== "search" && current !== "chat" });
 
@@ -310,18 +341,54 @@ async function startSearch(mode, { target = null, ws: givenWs = null, chat: give
   }
   S.ws = ws;
   const mine = S;
-  ws.onmessage = (ev) => { if (S !== mine) return; let m; try { m = JSON.parse(ev.data); } catch { return; } onLobby(m); };
+  ws.onmessage = (ev) => { if (!use(mine)) return; let m; try { m = JSON.parse(ev.data); } catch { return; } onLobby(m); };
   ws.onclose = () => {
-    if (S !== mine) return;
-    if (!S.transport && !S.ended && current === "search") searchFailed("Lost connection to the server");
+    if (!use(mine)) return;
+    if (!S.transport && !S.ended) searchFailed("Lost connection to the server");
     else if (S.transport === "relay" && !S.ended) endChat("lost");
   };
   ws.onerror = () => {};
 }
 
+function newSession(o) {
+  const log = document.createElement("ol");
+  log.className = "log";
+  log.setAttribute("aria-live", "polite");
+  log.hidden = true;
+  $("[data-logs]").append(log);
+  const s = {
+    mode: o.mode, ws: null, chat: o.chat, initiator: false, ticket: null, pc: null, dc: null, transport: null,
+    ended: false, peerP2P: false, iSentP2P: false, name: o.name, widenTimer: null, p2pTimer: null,
+    pendingCandidates: [], sent: 0, received: 0, target: o.target || null, targetUser: o.targetUser || null, callTimer: null,
+    pick: o.pick || null, myAlias: null, peerLangs: [], peerTranslate: false, peerAvatar: "",
+    log, unread: 0, code: "", link: ["", "Connecting securely…"], endedText: "", opened: false, fileUrls: [],
+  };
+  CHATS.push(s);
+  return s;
+}
+// Removes a chat from the list for good (its messages and received files are freed).
+function dropSession(s) {
+  const i = CHATS.indexOf(s);
+  if (i >= 0) CHATS.splice(i, 1);
+  s.log?.remove();
+  for (const u of s.fileUrls?.splice(0) || []) URL.revokeObjectURL(u);
+  if (A === s) A = null;
+  if (S === s) S = null;
+  renderChatTabs();
+}
 function searchFailed(msg) {
+  const s = S;
   toast(msg);
   endChat("left", { silent: true });
+  if (s === A || !A) leaveChatScreen();
+}
+// After the chat on screen goes away: show another open chat, or Home.
+function leaveChatScreen() {
+  if (current !== "chat" && current !== "search") { renderChatTabs(); return; }
+  // Back to a chat that's still going; ended ones stay in the list on Home.
+  const next = [...CHATS].reverse().find((c) => c.opened && !c.ended);
+  if (next && (current === "chat" || current === "search")) return openChat(next);
+  A = null;
   show("home", { push: false });
 }
 
@@ -334,7 +401,8 @@ function onLobby(m) {
     case "hello": {
       S.myAlias = m.alias || null;
       if (S.mode === "direct") {
-        if (S.target) lobbySend({ t: "call", id: S.target, pub: S.chat.myPublic(), langs: myLangs(), translate: translateOn(), avatar: myAvatar() });
+        if (S.targetUser) lobbySend({ t: "call", user: S.targetUser, pub: S.chat.myPublic(), langs: myLangs(), translate: translateOn(), avatar: myAvatar() });
+        else if (S.target) lobbySend({ t: "call", id: S.target, pub: S.chat.myPublic(), langs: myLangs(), translate: translateOn(), avatar: myAvatar() });
         break;
       }
       const find = { t: "find", pub: S.chat.myPublic(), cell: store.get("area") || null, langs: myLangs(), translate: translateOn(), avatar: myAvatar(), pick: S.pick || undefined };
@@ -343,19 +411,20 @@ function onLobby(m) {
       break;
     }
     case "waiting":
-      $("[data-search-status]").textContent = m.others_waiting > 0
+      searchStatus(m.others_waiting > 0
         ? `${m.others_waiting} other ${m.others_waiting === 1 ? "person is" : "people are"} waiting — none matched yet`
-        : "Waiting for someone to join";
+        : "Waiting for someone to join");
       if (store.get("area") && !S.widenTimer) {
-        S.widenTimer = setTimeout(() => { lobbySend({ t: "widen" }); $("[data-search-status]").textContent = "Nobody nearby yet — looking further away"; }, WIDEN_AFTER_MS);
+        const s = S;
+        S.widenTimer = setTimeout(() => { if (!use(s)) return; lobbySend({ t: "widen" }); searchStatus("Nobody nearby yet — looking further away"); }, WIDEN_AFTER_MS);
       }
       break;
     case "pick_gone":
-      if (S.pick) $("[data-search-status]").textContent = `${S.pick} already started a chat. Finding someone else for you.`;
+      if (S.pick) searchStatus(`${S.pick} already started a chat. Finding someone else for you.`);
       break;
     case "ringing":
-      $("[data-search-status]").textContent = "Waiting for them to accept. Ask them to keep Blind Chat open.";
-      S.callTimer = setTimeout(() => { if (S && !S.transport) { lobbySend({ t: "cancel" }); searchFailed("No answer"); } }, 45000);
+      searchStatus("Waiting for them to accept. Ask them to keep Blind Chat open.");
+      { const s = S; S.callTimer = setTimeout(() => { if (use(s) && !S.transport && !S.ended) { lobbySend({ t: "cancel" }); searchFailed("No answer"); } }, 45000); }
       break;
     case "call_result": {
       const why = {
@@ -365,6 +434,7 @@ function onLobby(m) {
         invalid: "That doesn't look like a Chat ID (format XXXX-XXXX)",
         self: "That's your own Chat ID",
         too_many: "Too many requests. Wait a few minutes.",
+        not_visible: "Turn on \"Show me in Who's online\" first. People you call from the list see your username too.",
       }[m.r] || "Couldn't connect";
       searchFailed(why);
       break;
@@ -388,8 +458,8 @@ function onLobby(m) {
       if (S.transport !== "p2p") endChat("left");
       break;
     case "error":
-      toast(m.msg || "Error");
-      if (current === "search") { endChat("left", { silent: true }); show("home", { push: false }); }
+      if (!S.transport) searchFailed(m.msg || "Error");
+      else toast(m.msg || "Error");
       break;
   }
 }
@@ -401,10 +471,11 @@ async function onMatched(m) {
   try {
     code = S.chat.complete(m.peer_pub, S.initiator);
   } catch (e) {
-    toast("Secure connection failed. Finding someone else.");
-    return startSearch(S.mode);
+    return searchFailed("Secure connection failed. Please try again.");
   }
-  if (S.mode === "direct" && m.peer_chat_id) S.name = m.peer_chat_id;
+  S.code = code;
+  if (S.mode === "direct" && typeof m.peer_user === "string" && m.peer_user) { S.name = "@" + m.peer_user; S.peerUser = m.peer_user; addTalked(m.peer_user); }
+  else if (S.mode === "direct" && m.peer_chat_id) S.name = m.peer_chat_id;
   else if (m.peer_alias) S.name = m.peer_alias;
   S.peerLangs = Array.isArray(m.peer_langs) ? m.peer_langs : [];
   S.iKeep = false; S.theyKeep = false; S.sentContact = false;
@@ -413,6 +484,7 @@ async function onMatched(m) {
   S.peerTranslate = !!m.peer_translate;
   S.peerAvatar = validAvatar(m.peer_avatar) ? m.peer_avatar : "";
   openChatScreen(code, m.near);
+  setTimeout(startListener, 500); // keep taking requests during the chat
   runLockchain(S.chat.myPublic(), m.peer_pub, code);
   languageIntro();
   if (hideIpOn()) {
@@ -441,52 +513,57 @@ async function iceServers() {
 async function startP2P() {
   if (typeof RTCPeerConnection === "undefined") throw new Error("no webrtc");
   const mine = S;
-  const pc = new RTCPeerConnection({ iceServers: await iceServers() });
-  if (S !== mine) { pc.close(); return; }
+  const ice = await iceServers();
+  if (!use(mine) || mine.ended) return;
+  const pc = new RTCPeerConnection({ iceServers: ice });
   S.pc = pc;
-  pc.onicecandidate = (e) => { if (e.candidate) lobbySend({ t: "signal", data: { cand: e.candidate.toJSON() } }); };
+  pc.onicecandidate = (e) => { if (e.candidate && use(mine)) lobbySend({ t: "signal", data: { cand: e.candidate.toJSON() } }); };
   pc.onconnectionstatechange = () => {
-    if (S !== mine) return;
+    if (!use(mine)) return;
     if (["failed", "closed"].includes(pc.connectionState) && S.transport === "p2p" && !S.ended) endChat("left");
     if (pc.connectionState === "failed" && !S.transport) fallbackToRelay();
+    if (pc.connectionState === "failed" && S.upgrading) upgradeFailed();
   };
   if (S.initiator) {
     attachChannel(pc.createDataChannel("chat", { ordered: true }));
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
+    if (!use(mine)) return;
     lobbySend({ t: "signal", data: { sdp: pc.localDescription.toJSON() } });
   } else {
     pc.ondatachannel = (e) => attachChannel(e.channel);
   }
-  S.p2pTimer = setTimeout(() => { if (S === mine && !S.transport) fallbackToRelay(); }, P2P_TIMEOUT_MS);
+  S.p2pTimer = setTimeout(() => { if (use(mine) && !S.transport) fallbackToRelay(); }, P2P_TIMEOUT_MS);
   // Replay any signals that arrived while we were still setting up.
-  for (const d of S.pendingCandidates.splice(0)) await onSignal(d);
+  for (const d of S.pendingCandidates.splice(0)) { use(mine); await onSignal(d); }
 }
 
 async function onSignal(data) {
-  if (!data || S.ended) return;
+  const s = S;
+  if (!data || s.ended) return;
   if (data.fallback) { if (!S.transport) useRelay(data.hidden ? "they hide their IP" : "direct link blocked"); return; }
   if (!S.pc) {
-    if (hideIpOn() || S.transport === "relay") return; // we chose relay; ignore offers
+    if ((hideIpOn() || S.transport === "relay") && !S.upgrading) return; // we chose relay; ignore offers
     // Signals can arrive before our PeerConnection exists; keep them.
     S.pendingCandidates.push(data);
     return;
   }
   try {
     if (data.sdp) {
-      await S.pc.setRemoteDescription(data.sdp);
+      await s.pc.setRemoteDescription(data.sdp);
       if (data.sdp.type === "offer") {
-        const answer = await S.pc.createAnswer();
-        await S.pc.setLocalDescription(answer);
-        lobbySend({ t: "signal", data: { sdp: S.pc.localDescription.toJSON() } });
+        const answer = await s.pc.createAnswer();
+        await s.pc.setLocalDescription(answer);
+        if (!use(s)) return;
+        lobbySend({ t: "signal", data: { sdp: s.pc.localDescription.toJSON() } });
       }
-      for (const c of S.pendingCandidates.splice(0)) await onSignal(c);
+      for (const c of s.pendingCandidates.splice(0)) { use(s); await onSignal(c); }
     } else if (data.cand) {
-      if (!S.pc.remoteDescription) { S.pendingCandidates.push(data); return; }
-      await S.pc.addIceCandidate(data.cand).catch(() => {});
+      if (!s.pc.remoteDescription) { s.pendingCandidates.push(data); return; }
+      await s.pc.addIceCandidate(data.cand).catch(() => {});
     }
   } catch {
-    fallbackToRelay();
+    if (use(s)) fallbackToRelay();
   }
 }
 
@@ -495,7 +572,9 @@ function attachChannel(dc) {
   dc.binaryType = "arraybuffer";
   const mine = S;
   dc.onopen = () => {
-    if (S !== mine || S.transport) return;
+    if (!use(mine)) return;
+    if (S.upgrading && S.transport === "relay") return finishUpgrade(dc);
+    if (S.transport) return;
     clearTimeout(S.p2pTimer);
     S.transport = "p2p";
     setLinkState("p2p", "Direct · peer-to-peer");
@@ -505,8 +584,8 @@ function attachChannel(dc) {
     maybeCloseLobby();
     chatReady();
   };
-  dc.onmessage = (e) => { if (S === mine) onCipher(new Uint8Array(e.data)); };
-  dc.onclose = () => { if (S === mine && S.transport === "p2p" && !S.ended) endChat("left"); };
+  dc.onmessage = (e) => { if (use(mine) && S.dc === dc) onCipher(new Uint8Array(e.data)); };
+  dc.onclose = () => { if (use(mine) && S.dc === dc && S.transport === "p2p" && !S.ended) endChat("left"); };
 }
 
 // Once both sides are peer-to-peer, drop the server connection entirely.
@@ -542,7 +621,8 @@ function sendFrame(obj) {
   let ct;
   try { ct = obj.t === "f-chunk" ? S.chat.encryptBulk(JSON.stringify(obj)) : S.chat.encrypt(JSON.stringify(obj)); } catch { return false; }
   try {
-    if (S.transport === "p2p" && S.dc?.readyState === "open") S.dc.send(ct);
+    if (S.transport === "bot") { const s = S; setTimeout(() => botReceive(s, ct), 0); }
+    else if (S.transport === "p2p" && S.dc?.readyState === "open") S.dc.send(ct);
     else if (S.transport === "relay") lobbySend({ t: "relay", data: b64.enc(ct) });
     else return false;
   } catch { return false; }
@@ -556,6 +636,7 @@ function onCipher(bytes) {
   switch (frame.t) {
     case "msg":
       if (typeof frame.body !== "string" || checkText(frame.body)) return; // text only, enforced on receive too
+      if (chatProblem(frame.body)) { sys("A message was hidden because it may be offensive. If it keeps happening, tap ⚑ to report."); S.received++; break; }
       {
         const li = addMsg(frame.body, "them", true);
         if (typeof frame.lang === "string" && frame.lang.length <= 12) maybeTranslate(li, frame.body, frame.lang);
@@ -572,6 +653,9 @@ function onCipher(bytes) {
     case "bye":
       endChat("left");
       break;
+    case "direct-ask": onDirectAsk(); break;
+    case "direct-ok": if (S.directAsked) { sys("They agreed. Switching to a direct link…"); startUpgrade(); } break;
+    case "direct-no": if (S.directAsked) { S.directAsked = false; S.directFile = null; sys("They'd rather keep their IP hidden. Files over " + fmtSize(RELAY_FILE_MAX) + " can't be sent in this chat."); } break;
     case "f-offer": case "f-ok": case "f-no": case "f-chunk": case "f-end": case "f-stop":
       onFileFrame(frame);
       break;
@@ -586,6 +670,7 @@ function onCipher(bytes) {
     case "contact":
       if (S.iKeep && typeof frame.chatId === "string" && ID_RE.test(frame.chatId)) {
         addContact(frame.chatId, S.name, S.peerFp);
+        { const cid = frame.chatId; sysButton("Saved to your contacts.", "Give them a nickname", () => askNickname(cid)); }
         if (S.peerFp) pinSet(frame.chatId, S.peerFp);
         sys(`Saved ${S.name} (${frame.chatId}) to your contacts.`);
         setKeepButton();
@@ -595,13 +680,16 @@ function onCipher(bytes) {
 }
 
 function chatReady() {
-  finishLockchain(S.transport);
+  if (S === A) finishLockchain(S.transport);
+  S.lockShown = true;
   sendIdentity();
-  const input = $("[data-input]");
-  input.disabled = false;
-  $(".send").disabled = !input.value.trim();
-  $("[data-attach]").disabled = false;
-  if (matchMedia("(pointer: fine)").matches) input.focus();
+  if (S === A) {
+    const input = $("[data-input]");
+    input.disabled = false;
+    $(".send").disabled = !input.value.trim();
+    $("[data-attach]").disabled = false;
+    if (matchMedia("(pointer: fine)").matches && current === "chat") input.focus();
+  }
   if (S.mode === "date") {
     const p = store.get("profile", {});
     sendFrame({ t: "profile", gender: p.gender, age: p.age, about: p.about || "" });
@@ -612,29 +700,86 @@ function chatReady() {
 // Chat UI
 // ---------------------------------------------------------------------------
 function openChatScreen(code, near) {
-  freeFileUrls();
-  $("[data-log]").replaceChildren();
-  $("[data-peer-name]").textContent = S.name;
-  $("[data-peer-avatar]").innerHTML = avatarSVG(S.peerAvatar || "", 36, S.name);
-  $("[data-safety]").textContent = code;
-  $("[data-ended]").hidden = true;
-  $("[data-typing]").hidden = true;
-  $("[data-peer-card]").hidden = true;
-  $("[data-composer]").hidden = false;
-  $(".chat-foot").hidden = false;
-  $("[data-count]").textContent = "";
+  const s = S;
+  s.code = code;
+  s.opened = true;
+  s.link = ["", "Connecting securely…"];
+  sys(s.mode === "direct"
+    ? `Private line with ${s.name}. Only the two of you can read this.`
+    : `You're chatting with a stranger${s.mode === "date" ? " who'd like to meet someone like you" : ""}${near ? " · nearby" : ""}. Say hi.`);
+  if (A === s) openChat(s);
+  else { s.unread++; renderChatTabs(); toast(tr("New chat with {0}", s.name)); }
+}
+
+function peerLabel(s) {
+  const nick = ID_RE.test(s.name) ? contactsList().find((c) => c.chatId === s.name) : null;
+  return nick && nick.name && nick.name !== s.name ? nick.name : s.name;
+}
+
+// Puts a chat on screen: its own log, header, safety code and composer state.
+function openChat(s) {
+  if (!CHATS.includes(s)) return;
   const input = $("[data-input]");
-  input.value = "";
-  input.disabled = true;
-  autosize(input);
-  setLinkState("", "Connecting securely…");
-  sys(S.mode === "direct"
-    ? `Private line with ${S.name}. Only the two of you can read this.`
-    : `You're chatting with a stranger${S.mode === "date" ? " who'd like to meet someone like you" : ""}${near ? " · nearby" : ""}. Say hi.`);
-  show("chat", { push: false });
+  if (A && A !== s && CHATS.includes(A)) A.draft = input.value;
+  if (A !== s) { input.value = s.draft || ""; autosize(input); }
+  A = s;
+  S = s;
+  s.unread = 0;
+  for (const c of CHATS) c.log.hidden = c !== s;
+  $("[data-peer-name]").textContent = peerLabel(s);
+  $("[data-peer-avatar]").innerHTML = avatarSVG(s.peerAvatar || "", 36, s.name);
+  $("[data-safety]").textContent = s.code || "···· ···· ···· ···· ···· ····";
+  $("[data-peer-card]").hidden = true;
+  $("[data-typing]").hidden = true;
+  const el = $("[data-link-state]");
+  el.className = "link-state " + s.link[0];
+  el.textContent = s.link[1];
+  const ended = s.ended;
+  $("[data-ended]").hidden = !ended;
+  $("[data-ended-text]").textContent = s.endedText;
+  $("[data-composer]").hidden = ended;
+  $(".chat-foot").hidden = ended;
+  for (const b of $$("[data-next]")) b.hidden = s.mode === "direct";
+  input.disabled = ended || !s.transport;
+  $(".send").disabled = input.disabled || !input.value.trim();
+  $("[data-attach]").disabled = ended || !s.transport;
+  $("[data-count]").textContent = "";
+  if (s.lockShown) $("[data-lockchain]").classList.add("done");
+  setKeepButton();
+  if (current !== "chat") show("chat", { push: current !== "search" });
+  s.log.scrollTop = s.log.scrollHeight;
+  renderChatTabs();
+}
+
+// The row of open chats above the conversation (and on Home).
+function renderChatTabs() {
+  for (const box of $$("[data-chat-tabs]")) {
+    box.replaceChildren();
+    const shown = CHATS.filter((c) => c.opened);
+    if (box.dataset.chatTabs === "home") box.closest("[data-chat-wrap]").hidden = !shown.length;
+    else box.hidden = shown.length < 2;
+    for (const c of shown) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chat-tab" + (c === A && current === "chat" ? " on" : "") + (c.ended ? " ended" : "");
+      b.setAttribute("data-notr", "");
+      const av = document.createElement("span"); av.innerHTML = avatarSVG(c.peerAvatar || "", 22, c.name);
+      const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = peerLabel(c);
+      b.append(av.firstChild, nm);
+      if (c.unread) { const u = document.createElement("span"); u.className = "unread"; u.textContent = c.unread > 9 ? "9+" : String(c.unread); b.append(u); }
+      b.title = c.ended ? tr("{0} · ended", peerLabel(c)) : peerLabel(c);
+      b.addEventListener("click", () => openChat(c));
+      box.append(b);
+    }
+  }
+  const n = CHATS.filter((c) => c.opened && c.unread).length;
+  const badge = $("[data-chats-unread]");
+  if (badge) { badge.hidden = !n; badge.textContent = String(n); }
 }
 
 function setLinkState(cls, text) {
+  S.link = [cls, text];
+  if (S !== A) return;
   const el = $("[data-link-state]");
   el.className = "link-state " + cls;
   el.textContent = text;
@@ -645,10 +790,15 @@ function addMsg(text, who, scramble = false) {
   li.className = "msg " + who;
   li.textContent = text; // never innerHTML: links stay plain text
   li._ready = scramble && !REDUCED && text.length <= 400 ? decryptEffect(li, text) : Promise.resolve();
-  const log = $("[data-log]");
+  const log = S.log;
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   log.append(li);
   if (stick || who === "me") log.scrollTop = log.scrollHeight;
+  if (who === "them" && (S !== A || current !== "chat")) {
+    S.unread++;
+    renderChatTabs();
+    if (S.opened) toast(tr("New message from {0}", peerLabel(S)));
+  }
   return li;
 }
 
@@ -656,7 +806,7 @@ function sys(text) {
   const li = document.createElement("li");
   li.className = "sys";
   li.textContent = text;
-  $("[data-log]").append(li);
+  S.log.append(li);
 }
 
 function showPeerCard(p) {
@@ -675,6 +825,7 @@ function showPeerCard(p) {
 
 let typingTimer;
 function setTyping(on) {
+  if (S !== A) return;
   $("[data-typing]").textContent = `${S?.name || "Stranger"} is typing…`;
   $("[data-typing]").hidden = !on;
   clearTimeout(typingTimer);
@@ -688,9 +839,10 @@ let lastTypingSent = 0;
 input.addEventListener("input", () => {
   autosize(input);
   const len = [...input.value].length;
-  $(".send").disabled = !input.value.trim() || !S?.transport;
+  S = A;
+  $(".send").disabled = !input.value.trim() || !S?.transport || S.ended;
   $("[data-count]").textContent = len > 800 ? `${len}/1000` : "";
-  if (S?.transport && Date.now() - lastTypingSent > 2500 && input.value) { lastTypingSent = Date.now(); sendFrame({ t: "typing" }); }
+  if (S?.transport && !S.ended && Date.now() - lastTypingSent > 2500 && input.value) { lastTypingSent = Date.now(); sendFrame({ t: "typing" }); }
 });
 input.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && matchMedia("(pointer: fine)").matches) { e.preventDefault(); $("[data-composer]").requestSubmit(); }
@@ -704,8 +856,9 @@ for (const ev of ["drop", "dragover"]) document.addEventListener(ev, (e) => { e.
 $("[data-composer]").addEventListener("submit", (e) => {
   e.preventDefault();
   const text = input.value.replace(/\s+$/, "");
+  S = A;
   if (S?.keyChanged) { toast("Answer the security warning first"); return; }
-  const problem = checkText(text);
+  const problem = checkText(text) || chatProblem(text);
   if (problem) { if (text.trim()) toast(problem); return; }
   if (!sendFrame({ t: "msg", body: text, lang: myLangs()[0] })) { toast("Not connected"); return; }
   addMsg(text, "me");
@@ -719,6 +872,7 @@ $("[data-composer]").addEventListener("submit", (e) => {
 function endChat(reason, { silent = false } = {}) {
   if (!S) return;
   const s = S;
+  const wasEnded = s.ended;
   if (!s.ended && s.transport) sendFrameFor(s, { t: "bye" });
   s.ended = true;
   clearTimeout(s.widenTimer);
@@ -726,18 +880,17 @@ function endChat(reason, { silent = false } = {}) {
   clearTimeout(s.callTimer);
   try { s.ws && s.ws.readyState === WebSocket.OPEN && s.ws.send(JSON.stringify({ t: "leave" })); } catch {}
   setTimeout(() => { try { s.ws?.close(1000); } catch {} try { s.dc?.close(); } catch {} try { s.pc?.close(); } catch {} }, 150);
-  try { s.chat.close(); s.chat.free(); } catch {}
-  if (silent) { S = null; return; }
-  $("[data-input]").disabled = true;
-  $(".send").disabled = true;
-  $("[data-attach]").disabled = true;
+  if (!wasEnded) { try { s.chat.close(); s.chat.free(); } catch {} }
   stopAllFiles(s);
-  $("[data-composer]").hidden = true;
-  $("[data-typing]").hidden = true;
-  $("[data-ended-text]").textContent = reason === "me" ? "You left the chat. The keys are destroyed." : reason === "lost" ? "Connection lost." : `${s.name} left the chat.`;
-  $("[data-ended]").hidden = false;
-  $(".chat-foot").hidden = true;
-  // keep S (ended) so Report still works with its ticket
+  // Silent: a search that never became a chat, or a chat closed for good.
+  if (silent || !s.opened) { dropSession(s); return; }
+  if (wasEnded) return;
+  s.endedText = reason === "me" ? "You left the chat. The keys are destroyed." : reason === "lost" ? "Connection lost." : tr("{0} left the chat.", peerLabel(s));
+  sys(s.endedText);
+  if (s === A && current === "chat") openChat(s);
+  else renderChatTabs();
+  // The ended chat stays readable in the list until you close it or log out,
+  // and Report still works with its ticket.
 }
 function sendFrameFor(s, obj) { const prev = S; S = s; try { return sendFrame(obj); } finally { S = prev; } }
 
@@ -748,12 +901,13 @@ const actions = {
   "av-random"() { avDraft = randomCustom(); renderAvatarEditor(); },
   "av-save"() { store.set("avatar", avDraft); toast("Saved your look"); back(); },
   keep() {
+    if (S?.mode === "bot") return toast("The test bot can't be saved — it lives only on this device");
     if (!S || S.ended || !S.transport) return toast("Not connected");
-    if (S.mode === "direct") {
-      if (!ID_RE.test(S.name)) return;
+    if (S.mode === "direct" && ID_RE.test(S.name)) {
       addContact(S.name, S.name, S.peerFp);
       setKeepButton();
-      return toast("Saved to your contacts");
+      sysButton("Saved to your contacts.", "Give them a nickname", () => askNickname(S.name));
+      return;
     }
     if (S.iKeep) return;
     S.iKeep = true;
@@ -779,14 +933,28 @@ const actions = {
   },
   "accept-call"() { acceptIncoming(); },
   "decline-call"() { declineIncoming(); },
-  "cancel-search"() { endChat("left", { silent: true }); show("home", { push: false }); },
+  "cancel-search"() { if (S && !S.transport) { try { S.ws && S.ws.readyState === 1 && S.ws.send(JSON.stringify({ t: "cancel" })); } catch {} endChat("left", { silent: true }); } leaveChatScreen(); },
   end() {
-    if (!S || S.ended) { const m = S?.mode; S = null; return m ? show("home", { push: false }) : null; }
-    if (S.sent + S.received > 0 && !confirm("Leave this chat? The conversation will be gone for good.")) return;
+    if (!S) return show("home", { push: false });
+    if (S.ended) { dropSession(S); return leaveChatScreen(); }
+    if (S.sent + S.received > 0 && !confirm("Leave this chat? The keys are destroyed and they can't write to you here anymore.")) return;
     endChat("me");
   },
-  next() { const mode = S?.mode || "talk"; endChat("me", { silent: true }); startSearch(mode); },
-  home() { endChat("me", { silent: true }); show("home", { push: false }); },
+  "close-chat"() { if (!S) return; if (!S.ended) { if (!confirm("Leave this chat? The keys are destroyed and they can't write to you here anymore.")) return; endChat("me"); } dropSession(S); leaveChatScreen(); },
+  "chats-home"() { show("home", { push: false }); },
+  next() { const mode = S?.mode || "talk"; if (S && !S.ended) endChat("me"); if (mode === "bot") openBot(); else startSearch(mode); },
+  bot() { openBot(); },
+  "group-new"() { startGroup("new"); },
+  "group-leave"() {
+    if (G && G.count > 0 && !confirm("Leave the group? The conversation will be gone for good.")) return;
+    leaveGroup();
+    show("home", { push: false });
+  },
+  "copy-group"() {
+    if (!G?.code) return;
+    navigator.clipboard?.writeText(fmtGroup(G.code)).then(() => toast("Group code copied"), () => toast(fmtGroup(G.code)));
+  },
+  home() { show("home", { push: false }); },
   safety() {
     const sk = store.get("idKey");
     let mine = "", theirs = "";
@@ -837,6 +1005,7 @@ $("#f-report").addEventListener("submit", async (e) => {
   const f = e.currentTarget;
   const reason = f.querySelector("[name=reason]:checked")?.value;
   if (!reason) return formError(f, "Choose a reason");
+  S = A;
   setBusy(f, true, "Sending…");
   try {
     await api("/api/report", { ticket: S.ticket, reason, note: f.note.value.trim() });
@@ -852,7 +1021,7 @@ $("#f-report").addEventListener("submit", async (e) => {
 $("[data-sheet]").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.hidden = true; });
 
 // Leaving the page ends the chat cleanly.
-addEventListener("pagehide", () => { if (S && !S.ended) endChat("me", { silent: true }); });
+addEventListener("pagehide", () => { for (const c of [...CHATS]) { S = c; endChat("me", { silent: true }); } });
 
 // ---------------------------------------------------------------------------
 // Languages and on-device translation
@@ -971,10 +1140,10 @@ async function onPeerIdentity(f) {
   if (!ok) { sysWarn("⚠ This person's security key could not be verified. Compare the safety code before you share anything private."); return; }
   s.peerId = f.pub;
   s.peerFp = (await sha256hex("fp|" + f.pub)).slice(0, 32);
-  if (S !== s || s.ended) return;
-  if (s.mode !== "direct" || !ID_RE.test(s.name)) return;
+  if (!use(s) || s.ended) return;
+  if (s.mode !== "direct" || !(ID_RE.test(s.name) || s.name.startsWith("@"))) return;
   const known = await pinGet(s.name);
-  if (S !== s || s.ended) return;
+  if (!use(s) || s.ended) return;
   if (!known) {
     await pinSet(s.name, s.peerFp);
     sys("🔑 Security key remembered. You'll be warned if it ever changes.");
@@ -984,11 +1153,11 @@ async function onPeerIdentity(f) {
   } else {
     s.keyChanged = true;
     const who = s.match?.name || s.name;
-    const li = sysWarn(`⚠ SECURITY WARNING. The security key for ${who} is different from last time. They may have made a new account, or someone may be pretending to be them. Don't share anything private until you're sure, for example by comparing the safety code another way.`);
+    const li = sysWarn(tr("⚠ SECURITY WARNING. The security key for {0} is different from last time. They may have made a new account, or someone may be pretending to be them. Don't share anything private until you're sure, for example by comparing the safety code another way.", who));
     const trust = document.createElement("button"); trust.textContent = "It's really them, trust the new key";
     const leave = document.createElement("button"); leave.textContent = "Leave this chat";
-    trust.addEventListener("click", async () => { await pinSet(s.name, s.peerFp); s.keyChanged = false; li.remove(); sys("New security key saved."); });
-    leave.addEventListener("click", () => { if (S === s) endChat("me"); });
+    trust.addEventListener("click", async () => { await pinSet(s.name, s.peerFp); s.keyChanged = false; li.remove(); if (use(s)) sys("New security key saved."); });
+    leave.addEventListener("click", () => { if (use(s) && !s.ended) endChat("me"); });
     li.append(document.createElement("br"), trust, " ", leave);
   }
 }
@@ -996,7 +1165,7 @@ function sysWarn(text) {
   const li = document.createElement("li");
   li.className = "sys warn";
   li.textContent = text;
-  const log = $("[data-log]");
+  const log = S.log;
   log.append(li);
   log.scrollTop = log.scrollHeight;
   return li;
@@ -1008,9 +1177,10 @@ function sysButton(text, label, onClick) {
   li.textContent = text + " ";
   const b = document.createElement("button");
   b.textContent = label;
-  b.addEventListener("click", async () => { b.disabled = true; await onClick(); li.remove(); });
+  const s = S;
+  b.addEventListener("click", async () => { b.disabled = true; use(s); await onClick(); li.remove(); });
   li.append(document.createElement("br"), b);
-  $("[data-log]").append(li);
+  S.log.append(li);
 }
 
 function languageIntro() {
@@ -1042,6 +1212,7 @@ async function getTranslator(from, to, allowDownload) {
 }
 async function prepareTranslation(from, to) {
   if (!from || !to || from === to) return;
+  const s = S;
   const pair = `${langName(from)} → ${langName(to)}`;
   if (!("Translator" in self)) {
     sys(`Translation (${pair}) isn't available in this browser. It works on-device in Chrome and Edge on computers. You'll see their original words.`);
@@ -1049,11 +1220,12 @@ async function prepareTranslation(from, to) {
   }
   let av = "unavailable";
   try { av = await Translator.availability({ sourceLanguage: from, targetLanguage: to }); } catch {}
-  if (av === "available") { await getTranslator(from, to, false); sys(`Translating ${pair} on this device.`); return; }
+  if (!use(s)) return;
+  if (av === "available") { await getTranslator(from, to, false); if (use(s)) sys(`Translating ${pair} on this device.`); return; }
   if (av === "unavailable") { sys(`This browser can't translate ${pair} yet. You'll see their original words.`); return; }
   sysButton(`Translation ${pair} needs a one-time language pack on this device.`, "Download and translate", async () => {
     const t = await getTranslator(from, to, true);
-    sys(t ? `Translating ${pair} on this device.` : "The language pack couldn't be downloaded.");
+    if (use(s)) sys(t ? `Translating ${pair} on this device.` : "The language pack couldn't be downloaded.");
   });
 }
 async function maybeTranslate(li, text, from) {
@@ -1151,9 +1323,12 @@ function sendMyContact() {
 function setKeepButton() {
   const b = $(".chat-foot .keep");
   if (!b || !S) return;
-  const saved = S.mode === "direct" ? contactsList().some((c) => c.chatId === S.name) : S.iKeep;
+  if (S !== A) return;
+  const byId = S.mode === "direct" && ID_RE.test(S.name);
+  const saved = byId ? contactsList().some((c) => c.chatId === S.name) : S.iKeep;
+  b.hidden = S.mode === "bot";
   b.classList.toggle("on", !!saved);
-  b.textContent = S.mode === "direct" ? (saved ? "★ Saved" : "☆ Save contact") : (saved ? "★ Asked to keep in touch" : "☆ Keep in touch");
+  b.textContent = byId ? (saved ? "★ Saved" : "☆ Save contact") : (saved ? "★ Asked to keep in touch" : "☆ Keep in touch");
 }
 function addContact(chatId, name, k = null) {
   const old = contactsList().find((c) => c.chatId === chatId);
@@ -1172,9 +1347,16 @@ function setSync(text) { const el = $("[data-contacts-sync]"); if (el) el.textCo
 async function saveContacts(list) {
   store.set("contacts", list);
   renderContacts();
+  await saveVault();
+}
+// The encrypted backup holds the contacts and, only if you chose to keep it, the list of
+// usernames you talked to. Locked with your password before it leaves the device.
+async function saveVault() {
   const k = store.get("vaultKey");
   if (!k) { setSync("this device only"); return; }
-  try { await api("/api/vault", { blob: sealVault(k, JSON.stringify(list)) }); setSync("encrypted backup ✓"); }
+  const keep = !!store.get("keepTalked");
+  const data = { v: 2, contacts: contactsList(), keepTalked: keep, talked: keep ? talkedList() : [] };
+  try { await api("/api/vault", { blob: sealVault(k, JSON.stringify(data)) }); setSync("encrypted backup ✓"); }
   catch { setSync("backup failed"); }
 }
 async function loadVault() {
@@ -1182,7 +1364,19 @@ async function loadVault() {
   if (!k) { setSync(contactsList().length ? "this device only" : ""); return; }
   try {
     const r = await api("/api/vault");
-    const remote = r.blob ? JSON.parse(openVault(k, r.blob)) : [];
+    const raw = r.blob ? JSON.parse(openVault(k, r.blob)) : [];
+    const remote = Array.isArray(raw) ? raw : Array.isArray(raw?.contacts) ? raw.contacts : [];
+    if (raw && !Array.isArray(raw) && raw.keepTalked) {
+      store.set("keepTalked", true);
+      const byUser = new Map();
+      for (const t of [...(Array.isArray(raw.talked) ? raw.talked : []), ...talkedList()]) {
+        if (!t || typeof t.user !== "string" || !/^[a-z0-9_]{3,20}$/.test(t.user)) continue;
+        const o = byUser.get(t.user);
+        if (!o || (t.at || 0) > (o.at || 0)) byUser.set(t.user, { user: t.user, at: Number(t.at) || 0 });
+      }
+      store.set("talked", [...byUser.values()].sort((a, b) => b.at - a.at).slice(0, 200));
+      renderTalked();
+    }
     const byId = new Map();
     for (const c of [...remote, ...contactsList()]) {
       if (!c || !ID_RE.test(c.chatId)) continue;
@@ -1206,15 +1400,13 @@ function contactRow(c, saved) {
   chat.addEventListener("click", () => startSearch("direct", { target: c.chatId }));
   li.append(who, chat);
   if (saved) {
-    const ren = document.createElement("button"); ren.className = "icon-btn"; ren.textContent = "✎"; ren.title = "Rename"; ren.setAttribute("aria-label", "Rename " + (c.name || c.chatId));
+    const ren = document.createElement("button"); ren.className = "icon-btn"; ren.textContent = "✎ Nickname"; ren.title = "Give a nickname"; ren.setAttribute("aria-label", "Nickname for " + (c.name || c.chatId));
     ren.addEventListener("click", () => {
-      const n = prompt("Name for this contact (only you see it)", c.name || "");
-      if (n === null) return;
-      saveContacts(contactsList().map((x) => (x.chatId === c.chatId ? { ...x, name: n.trim().slice(0, 40) || x.chatId, savedAt: Date.now() } : x)));
+      askNickname(c.chatId);
     });
     const del = document.createElement("button"); del.className = "icon-btn"; del.textContent = "✕"; del.title = "Remove"; del.setAttribute("aria-label", "Remove " + (c.name || c.chatId));
     del.addEventListener("click", () => {
-      if (!confirm(`Remove ${c.name || c.chatId} from your contacts?`)) return;
+      if (!confirm(tr("Remove {0} from your contacts?", c.name || c.chatId))) return;
       saveContacts(contactsList().filter((x) => x.chatId !== c.chatId));
     });
     li.append(ren, del);
@@ -1250,12 +1442,13 @@ async function refreshMe() {
     const r = await api("/api/me");
     store.set("chatId", r.chatId);
     store.set("allowId", !!r.allowIdRequests);
+    if (r.mailbox) { mailbox = r.mailbox; renderMailboxSettings(); loadInbox(); }
     if (current === "home") renderHome();
     restartListener();
     loadVault();
   } catch (e) {
     // Logs out if the session expired or the account was banned.
-    if (/banned/i.test(e.message)) { signOut(true); toast(e.message, 5000); }
+    if (/banned|paused/i.test(e.message)) { signOut(true); toast(e.message, 6000); }
   }
 }
 
@@ -1297,8 +1490,9 @@ function setListen(text, on) {
   el.classList.toggle("on", !!on);
 }
 function startListener() {
-  if (L || !store.get("token") || store.get("allowId", true) === false || current !== "home" || (S && !S.ended)) {
-    if (store.get("allowId", true) === false) setListen("requests off", false);
+  const allowId = store.get("allowId", true) !== false;
+  if (L || !store.get("token") || (!allowId && !onlineOn()) || !LISTEN_SCREENS.includes(current)) {
+    if (!allowId && !onlineOn()) setListen("requests off", false);
     return;
   }
   let ws;
@@ -1310,10 +1504,10 @@ function startListener() {
     if (L !== me) return;
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     switch (m.t) {
-      case "hello": ws.send(JSON.stringify({ t: "listen" })); break;
-      case "listening": setListen("listening", true); break;
+      case "hello": ws.send(JSON.stringify({ t: "listen", visible: onlineOn(), langs: myLangs(), avatar: myAvatar() })); break;
+      case "listening": setListen(m.visible ? "listening · in Who's online" : "listening", true); if (m.visible) loadOnline(); break;
       case "listen_off": setListen("requests off", false); break;
-      case "incoming": showIncoming(m.from); break;
+      case "incoming": showIncoming(m.from, m.user); break;
       case "call_cancelled": hideIncoming(); toast("The request was cancelled"); break;
     }
   };
@@ -1323,7 +1517,7 @@ function startListener() {
     L = null;
     hideIncoming();
     setListen("offline", false);
-    if (current === "home") setTimeout(startListener, 4000);
+    if (LISTEN_SCREENS.includes(current)) setTimeout(startListener, 4000);
   };
 }
 function stopListener() {
@@ -1338,10 +1532,12 @@ function stopListener() {
 function restartListener() { stopListener(); startListener(); }
 
 let incomingTimer = null;
-function showIncoming(from) {
+function showIncoming(from, user) {
   if (!L) return;
   L.from = from;
-  $("[data-incoming-from]").textContent = from;
+  L.fromUser = typeof user === "string" && /^[a-z0-9_]{3,20}$/.test(user) ? user : null;
+  const known = contactsList().find((c) => c.chatId === from);
+  $("[data-incoming-from]").textContent = L.fromUser ? tr("@{0} · from Who's online", L.fromUser) : known && known.name !== from ? `${known.name} (${from})` : from;
   $("[data-incoming]").hidden = false;
   let left = 30;
   $("[data-incoming-timer]").textContent = `(${left})`;
@@ -1363,15 +1559,288 @@ function declineIncoming() {
 }
 function acceptIncoming() {
   if (!L || L.ws.readyState !== 1) { hideIncoming(); return toast("The request expired"); }
+  if (liveChats().length >= MAX_LIVE_CHATS) { declineIncoming(); return toast(tr("You have {0} chats open. Close one first.", MAX_LIVE_CHATS)); }
+  if (G && !confirm("Accept? This takes you out of the group chat.")) return;
+  if (G) leaveGroup();
   hideIncoming();
   const me = L;
   L = null; // this socket now carries the chat
   clearInterval(me.ping);
   const chat = new Chat();
-  startSearch("direct", { ws: me.ws, chat, peerId: me.from });
+  startSearch("direct", { ws: me.ws, chat, peerId: me.fromUser ? "@" + me.fromUser : me.from });
   me.ws.send(JSON.stringify({ t: "accept", pub: chat.myPublic(), langs: myLangs(), translate: translateOn(), avatar: myAvatar() }));
-  me.ws.onclose = () => { if (S && S.ws === me.ws && !S.transport && !S.ended) searchFailed("Lost connection to the server"); else if (S && S.ws === me.ws && S.transport === "relay" && !S.ended) endChat("lost"); };
+  setTimeout(startListener, 300); // keep taking requests
 }
+
+// ---------------------------------------------------------------------------
+// Who's online: people who chose to be listed, by username, in random order.
+// You only see the list while you're in it yourself. Tap a name to ask for a chat.
+// ---------------------------------------------------------------------------
+function onlineOn() { return !!store.get("online"); }
+let onlineTimer = null;
+function stopOnline() { clearInterval(onlineTimer); onlineTimer = null; }
+async function loadOnline() {
+  const box = $("[data-online]");
+  if (!box || current !== "home" || !store.get("token")) return;
+  if (!onlineOn()) { renderOnline(null); return; }
+  try { renderOnline(await api("/api/online")); } catch {}
+}
+function renderOnline(r) {
+  const box = $("[data-online]");
+  box.replaceChildren();
+  $("[data-online-count]").textContent = r?.visible ? tr("{0} online", r.online || 0) : "";
+  if (!onlineOn()) return;
+  if (!r?.visible) {
+    const p = document.createElement("div"); p.className = "around-empty";
+    p.textContent = "Joining the list…";
+    box.append(p);
+    return;
+  }
+  if (!r.people?.length) {
+    const p = document.createElement("div"); p.className = "around-empty";
+    p.textContent = "Nobody else is in the list right now.";
+    box.append(p);
+    return;
+  }
+  for (const pp of r.people) {
+    if (typeof pp.user !== "string" || !/^[a-z0-9_]{3,20}$/.test(pp.user)) continue;
+    const b = document.createElement("button");
+    b.className = "person";
+    b.setAttribute("data-notr", "");
+    b.title = tr("Chat with {0}", "@" + pp.user);
+    const dot = document.createElement("span"); dot.innerHTML = avatarSVG(validAvatar(pp.avatar) ? pp.avatar : "", 24, pp.user);
+    const nm = document.createElement("span"); nm.textContent = "@" + pp.user;
+    const lg = document.createElement("span"); lg.className = "lg"; lg.textContent = (pp.langs || []).slice(0, 3).map((c) => String(c).toUpperCase()).join(" ");
+    b.append(dot.firstChild, nm, lg);
+    b.addEventListener("click", () => startSearch("direct", { user: pp.user }));
+    box.append(b);
+  }
+}
+$("#opt-online").addEventListener("change", (e) => {
+  const on = e.target.checked;
+  if (on && !confirm(tr("Show me in Who's online?\n\nOther people in the list will see your username @{0} and can ask you for a chat. You'll see theirs. You can turn this off any time, and it turns off when you log out.", store.get("user") || ""))) { e.target.checked = false; return; }
+  store.set("online", on);
+  renderHomeOnline();
+  restartListener();
+  stopOnline();
+  if (on) onlineTimer = setInterval(loadOnline, 30000);
+  loadOnline();
+});
+function renderHomeOnline() {
+  const on = onlineOn();
+  $("#opt-online").checked = on;
+  $("[data-online-wrap]").hidden = !on;
+  $("[data-online-me]").textContent = on ? tr("You're listed as @{0}.", store.get("user") || "") : "";
+}
+
+// ---------------------------------------------------------------------------
+// People you talked to (usernames only, never the messages). Kept in the encrypted
+// backup only if you choose; otherwise it's gone when you log out.
+// ---------------------------------------------------------------------------
+const talkedList = () => store.get("talked", []);
+function addTalked(user) {
+  const l = talkedList().filter((t) => t.user !== user);
+  l.unshift({ user, at: Date.now() });
+  store.set("talked", l.slice(0, 200));
+  renderTalked();
+  if (store.get("keepTalked")) saveVault();
+}
+function renderTalked() {
+  const box = $("[data-talked]");
+  if (!box) return;
+  const list = talkedList();
+  $("#opt-keep-talked").checked = !!store.get("keepTalked");
+  box.replaceChildren();
+  $("[data-talked-clear]").hidden = !list.length;
+  if (!list.length) {
+    const p = document.createElement("li"); p.className = "contacts-empty";
+    p.textContent = "Nobody yet. People you chat with from Who's online appear here.";
+    box.append(p);
+    return;
+  }
+  for (const t of list) {
+    const li = document.createElement("li"); li.className = "contact";
+    const who = document.createElement("div"); who.className = "who2";
+    const b = document.createElement("b"); b.textContent = "@" + t.user;
+    const when = document.createElement("span"); when.textContent = new Date(t.at).toLocaleDateString();
+    who.append(b, when);
+    const chat = document.createElement("button"); chat.className = "btn primary"; chat.textContent = "Chat";
+    chat.title = "Works when they're in Who's online";
+    chat.addEventListener("click", () => {
+      if (!onlineOn()) return toast("Turn on \"Show me in Who's online\" to call people by username");
+      startSearch("direct", { user: t.user });
+    });
+    const msg = document.createElement("button"); msg.className = "icon-btn"; msg.textContent = "✉"; msg.title = "Leave a message"; msg.setAttribute("aria-label", tr("Leave a message for {0}", "@" + t.user));
+    msg.addEventListener("click", () => openCompose("@" + t.user));
+    const del = document.createElement("button"); del.className = "icon-btn"; del.textContent = "✕"; del.title = "Remove"; del.setAttribute("aria-label", "Remove " + t.user);
+    del.addEventListener("click", () => { store.set("talked", talkedList().filter((x) => x.user !== t.user)); renderTalked(); if (store.get("keepTalked")) saveVault(); });
+    li.append(who, chat, msg, del);
+    box.append(li);
+  }
+}
+$("#opt-keep-talked").addEventListener("change", (e) => {
+  store.set("keepTalked", e.target.checked);
+  toast(e.target.checked ? "The list is kept in your encrypted backup" : "The list will be deleted when you log out");
+  saveVault();
+});
+$("[data-talked-clear]").addEventListener("click", () => {
+  if (!confirm("Clear the list of people you talked to?")) return;
+  store.set("talked", []);
+  renderTalked();
+  saveVault();
+});
+
+// ---------------------------------------------------------------------------
+// Offline messages. Off unless you turn it on. You choose how long they're kept (1-15
+// days) and how many a day you accept (1-100). Each message is locked on the sender's
+// device to your mailbox key (made from your password) and signed with their security
+// key; our server only stores the locked bytes and deletes them once you've got them.
+// ---------------------------------------------------------------------------
+let mailbox = { on: false, days: 7, daily: 50 };
+function renderMailboxSettings() {
+  const f = $("#f-mailbox");
+  if (!f) return;
+  f.on.checked = !!mailbox.on;
+  f.days.value = mailbox.days;
+  f.daily.value = mailbox.daily;
+  $("[data-mailbox-opts]").hidden = !mailbox.on;
+}
+async function saveMailbox(on, days, daily) {
+  const k = store.get("vaultKey");
+  if (on && !k) { toast("Log out and in again to turn this on"); return false; }
+  try {
+    const r = await api("/api/mailbox", { on, days, daily, pub: on ? mailboxPublic(k) : "" });
+    mailbox = { on: r.on, days: r.days, daily: r.daily };
+    renderMailboxSettings();
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
+$("#f-mailbox").addEventListener("submit", (e) => e.preventDefault());
+$("#f-mailbox").addEventListener("change", async (e) => {
+  const f = e.currentTarget;
+  const days = Math.max(1, Math.min(15, parseInt(f.days.value, 10) || 7));
+  const daily = Math.max(1, Math.min(100, parseInt(f.daily.value, 10) || 50));
+  if (e.target === f.on && !f.on.checked && !confirm("Turn off offline messages? Messages waiting for you on the server are deleted.")) { f.on.checked = true; return; }
+  if (await saveMailbox(f.on.checked, days, daily)) toast(mailbox.on ? tr("Offline messages on: kept {0} days, up to {1} a day", mailbox.days, mailbox.daily) : "Offline messages off");
+});
+
+const INBOX_MAX = 300;
+const inboxList = () => store.get("inbox", []);
+let inboxBusy = false;
+async function loadInbox() {
+  const k = store.get("vaultKey");
+  if (!k || !mailbox.on || inboxBusy || !store.get("token")) { renderInbox(); return; }
+  inboxBusy = true;
+  try {
+    const r = await api("/api/inbox");
+    const me = store.get("user");
+    const got = [];
+    const ids = [];
+    for (const m of r.messages || []) {
+      ids.push(m.id);
+      let x;
+      try { x = JSON.parse(mailOpen(k, m.blob)); } catch { continue; } // not for us, or damaged
+      if (!x || x.from !== m.from || x.to !== me || typeof x.body !== "string" || typeof x.at !== "number") continue;
+      if (checkText(x.body) || chatProblem(x.body)) continue;
+      let ok = false;
+      try { ok = identityVerifyNote(x.idpub, `${x.from}|${x.to}|${x.at}|${x.body}`, x.sig); } catch {}
+      if (!ok) continue;
+      const fp = (await sha256hex("fp|" + x.idpub)).slice(0, 32);
+      const known = await pinGet("@" + x.from);
+      if (!known) await pinSet("@" + x.from, fp);
+      got.push({ id: m.id, from: x.from, body: x.body, at: Math.min(x.at, Date.now()), warn: !!known && known !== fp });
+    }
+    if (got.length) {
+      store.set("inbox", [...got, ...inboxList()].slice(0, INBOX_MAX));
+      toast(got.length === 1 ? tr("New message from {0}", "@" + got[0].from) : tr("{0} new messages", got.length));
+    }
+    // Stored on this device now, so the server copy is deleted.
+    if (ids.length) await api("/api/mail/ack", { ids });
+  } catch {}
+  inboxBusy = false;
+  renderInbox();
+}
+function renderInbox() {
+  const wrap = $("[data-inbox-wrap]");
+  if (!wrap) return;
+  const list = inboxList();
+  wrap.hidden = !list.length && !mailbox.on;
+  $("[data-inbox-count]").textContent = list.length ? String(list.length) : "";
+  const box = $("[data-inbox]");
+  box.replaceChildren();
+  if (!list.length) {
+    const p = document.createElement("li"); p.className = "contacts-empty";
+    p.textContent = "No messages.";
+    box.append(p);
+    return;
+  }
+  for (const m of list) {
+    const li = document.createElement("li"); li.className = "mail";
+    const head = document.createElement("div"); head.className = "mail-head";
+    const who = document.createElement("b"); who.textContent = "@" + m.from; who.setAttribute("data-notr", "");
+    const when = document.createElement("span"); when.className = "muted small"; when.textContent = new Date(m.at).toLocaleString();
+    head.append(who, " ", when);
+    const body = document.createElement("p"); body.className = "mail-body"; body.setAttribute("data-notr", ""); body.textContent = m.body;
+    li.append(head);
+    if (m.warn) { const w = document.createElement("p"); w.className = "f-warn"; w.textContent = tr("⚠ The security key for {0} is different from last time. They may have made a new account, or someone may be pretending to be them. Don't share anything private until you're sure, for example by comparing the safety code another way.", "@" + m.from); li.append(w); }
+    li.append(body);
+    const row = document.createElement("div"); row.className = "row";
+    const reply = document.createElement("button"); reply.className = "btn small"; reply.textContent = "Reply";
+    reply.addEventListener("click", () => openCompose("@" + m.from));
+    const chat = document.createElement("button"); chat.className = "btn small"; chat.textContent = "Chat";
+    chat.addEventListener("click", () => { if (!onlineOn()) return toast("Turn on \"Show me in Who's online\" to call people by username"); startSearch("direct", { user: m.from }); });
+    const del = document.createElement("button"); del.className = "icon-btn"; del.textContent = "✕"; del.setAttribute("aria-label", "Delete message");
+    del.addEventListener("click", () => { store.set("inbox", inboxList().filter((x) => !(x.id === m.id && x.from === m.from))); renderInbox(); });
+    row.append(reply, chat, del);
+    li.append(row);
+    box.append(li);
+  }
+}
+$("[data-inbox-clear]").addEventListener("click", () => {
+  if (!inboxList().length || !confirm("Delete all messages from this device?")) return;
+  store.set("inbox", []);
+  renderInbox();
+});
+
+// Writing an offline message.
+function openCompose(to = "") {
+  const f = $("#f-compose");
+  f.reset();
+  formError(f, "");
+  f.to.value = to;
+  $("[data-compose-me]").textContent = tr("They'll see your username @{0}.", store.get("user") || "");
+  $("[data-compose]").hidden = false;
+  (to ? f.body : f.to).focus();
+}
+$("#f-compose").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.currentTarget;
+  formError(f, "");
+  const to = f.to.value.trim().replace(/^@/, "");
+  const body = f.body.value.replace(/\s+$/, "");
+  if (!to) return formError(f, "Who is it for? A username or Chat ID");
+  const problem = checkText(body) || chatProblem(body);
+  if (problem) return formError(f, problem);
+  const sk = store.get("idKey");
+  if (!sk) return formError(f, "Log out and in again to send offline messages");
+  setBusy(f, true, "Locking and sending…");
+  try {
+    const key = await api("/api/mail/key?to=" + encodeURIComponent(to));
+    const me = store.get("user");
+    const at = Date.now();
+    const sig = identitySignNote(sk, `${me}|${key.to}|${at}|${body}`);
+    const blob = mailSeal(key.pub, JSON.stringify({ v: 1, from: me, to: key.to, at, body, idpub: identityPublic(sk), sig }));
+    const r = await api("/api/mail", { to: key.to, blob });
+    $("[data-compose]").hidden = true;
+    toast(tr("Sent. It waits up to {0} days for @{1}.", r.days, r.to));
+  } catch (err) {
+    formError(f, err.message);
+  } finally {
+    setBusy(f, false);
+  }
+});
+$("[data-compose]").addEventListener("click", (e) => { if (e.target === e.currentTarget || e.target.closest("[data-compose-close]")) e.currentTarget.hidden = true; });
+$("[data-compose-new]").addEventListener("click", () => openCompose(""));
 
 // ---------------------------------------------------------------------------
 // The lock chain: shows the real key exchange, step by step.
@@ -1400,6 +1869,8 @@ function scrambleTo(el, finalText, ms = 650) {
 
 let lockRun = 0;
 async function runLockchain(myPub, peerPub, code) {
+  if (S !== A) return;
+  const s = S;
   const run = ++lockRun;
   const box = $("[data-lockchain]");
   box.classList.remove("done");
@@ -1420,7 +1891,7 @@ async function runLockchain(myPub, peerPub, code) {
   if (run !== lockRun) return;
   blocks[3].classList.add("active");
   $("[data-lc-val]", blocks[3]).textContent = "CONNECTING…";
-  if (S?.transport) finishLockchain(S.transport);
+  if (s.transport && A === s) finishLockchain(s.transport);
 }
 
 async function finishLockchain(transport) {
@@ -1505,6 +1976,16 @@ function decryptEffect(li, text) {
 // Boot
 // ---------------------------------------------------------------------------
 await init();
+await initI18n().catch(() => {});
+{
+  // App language pickers (welcome screen and settings).
+  for (const sel of $$("[data-ui-lang]")) {
+    const auto = document.createElement("option"); auto.value = "auto"; auto.textContent = "Automatic (browser language)";
+    sel.append(auto, ...LANGS.map(([c, n]) => { const o = document.createElement("option"); o.value = c; o.textContent = n; o.setAttribute("data-notr", ""); return o; }));
+    sel.value = savedChoice();
+    sel.addEventListener("change", async () => { await setLang(sel.value); for (const o of $$("[data-ui-lang]")) o.value = sel.value; });
+  }
+}
 document.documentElement.dataset.ready = "1";
 if (store.get("token")) {
   show("home", { push: false });
@@ -1575,7 +2056,7 @@ function sniff(head) {
 function fileCard(who) {
   const li = document.createElement("li");
   li.className = "msg file-card " + who;
-  const log = $("[data-log]");
+  const log = S.log;
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   log.append(li);
   if (stick || who === "me") log.scrollTop = log.scrollHeight;
@@ -1603,27 +2084,25 @@ function cardButton(li, label, cls, fn) {
 
 // ---- sending ----
 function canSendFiles() {
+  S = A;
   if (!S || S.ended || !S.transport) { toast("Not connected"); return false; }
   if (S.keyChanged) { toast("Answer the security warning first"); return false; }
   return true;
 }
 function offerFile(file) {
   if (!canSendFiles()) return;
-  if (S.transport === "relay" && file.size > RELAY_FILE_MAX) {
-    toast(`Over ${fmtSize(RELAY_FILE_MAX)} needs a direct link. Turn off "Hide my IP" in Settings (both of you) and start a new chat.`);
-    return;
-  }
+  if (S.transport === "relay" && file.size > RELAY_FILE_MAX) return askDirect(file);
   const s = S;
   s.outFiles ||= new Map();
   if ([...s.outFiles.values()].filter((f) => f.state === "offered").length >= 3) return toast("Wait for them to answer your other files first");
   const id = newFileId();
   const name = cleanName(file.name);
   const li = fileCard("me");
-  const meta = cardHead(li, name, file.size, "waiting for them to accept…");
+  const meta = cardHead(li, name, file.size, tr("waiting for them to accept…"));
   const f = { id, file, name, size: file.size, state: "offered", li, meta, sent: 0 };
   f.cancelBtn = cardButton(li, "Cancel", "", () => stopOutgoing(s, f, true));
   s.outFiles.set(id, f);
-  if (!sendFrameFor(s, { t: "f-offer", id, name, size: file.size })) { meta.textContent = fmtSize(file.size) + " · couldn't send"; s.outFiles.delete(id); }
+  if (!sendFrameFor(s, { t: "f-offer", id, name, size: file.size })) { meta.textContent = fmtSize(file.size) + " · " + tr("couldn't send"); s.outFiles.delete(id); }
 }
 async function waitForRoom(s) {
   // Back-pressure: don't pile more than ~1 MB into the network buffer.
@@ -1636,7 +2115,7 @@ async function waitForRoom(s) {
 }
 async function pumpFile(s, f) {
   f.state = "sending";
-  f.meta.textContent = fmtSize(f.size) + " · sending…";
+  f.meta.textContent = fmtSize(f.size) + " · " + tr("sending…");
   const progress = cardBar(f.li);
   const chunk = s.transport === "p2p" ? FILE_CHUNK_P2P : FILE_CHUNK_RELAY;
   let i = 0;
@@ -1645,20 +2124,20 @@ async function pumpFile(s, f) {
     if (!(await waitForRoom(s))) return;
     const piece = new Uint8Array(await f.file.slice(f.sent, f.sent + chunk).arrayBuffer());
     if (f.state !== "sending") return;
-    if (!sendFrameFor(s, { t: "f-chunk", id: f.id, i: i++, d: b64bytes.enc(piece) })) { f.meta.textContent = fmtSize(f.size) + " · connection lost"; f.state = "failed"; return; }
+    if (!sendFrameFor(s, { t: "f-chunk", id: f.id, i: i++, d: b64bytes.enc(piece) })) { f.meta.textContent = fmtSize(f.size) + " · " + tr("connection lost"); f.state = "failed"; return; }
     f.sent += piece.length;
     progress(f.sent / f.size);
     if (piece.length === 0) break;
   }
   sendFrameFor(s, { t: "f-end", id: f.id, n: i, size: f.size });
   f.state = "done";
-  f.meta.textContent = fmtSize(f.size) + " · sent ✓";
+  f.meta.textContent = fmtSize(f.size) + " · " + tr("sent ✓");
   f.cancelBtn?.remove();
 }
 function stopOutgoing(s, f, tell) {
   if (f.state === "done") return;
   f.state = "cancelled";
-  f.meta.textContent = fmtSize(f.size) + " · cancelled";
+  f.meta.textContent = fmtSize(f.size) + " · " + tr("cancelled");
   f.cancelBtn?.remove();
   if (tell) sendFrameFor(s, { t: "f-stop", id: f.id });
 }
@@ -1677,7 +2156,7 @@ async function onFileFrame(fr) {
       const name = cleanName(fr.name);
       const who = s.match?.name || s.name || "They";
       const li = fileCard("them");
-      const meta = cardHead(li, name, size, `${who} wants to send you this`);
+      const meta = cardHead(li, name, size, tr("{0} wants to send you this", who));
       const warn = RISKY_EXT.test(name) ? "This kind of file can run programs on your device. Only accept it if you trust them." : "";
       if (warn) { const w = document.createElement("div"); w.className = "f-warn"; w.textContent = "⚠ " + warn; li.append(w); }
       const f = { id: fr.id, name, size, state: "offered", li, meta, got: 0, next: 0, parts: [], buf: [], bufBytes: 0, head: null };
@@ -1685,7 +2164,7 @@ async function onFileFrame(fr) {
       const yes = cardButton(li, "Accept", "primary", () => acceptFile(s, f, yes, no));
       const no = cardButton(li, "Decline", "", () => {
         f.state = "declined"; yes.remove(); no.remove();
-        meta.textContent = fmtSize(size) + " · declined";
+        meta.textContent = fmtSize(size) + " · " + tr("declined");
         sendFrameFor(s, { t: "f-no", id: f.id });
       });
       break;
@@ -1697,22 +2176,22 @@ async function onFileFrame(fr) {
     }
     case "f-no": {
       const f = s.outFiles.get(fr.id);
-      if (f && f.state === "offered") { f.state = "declined"; f.meta.textContent = fmtSize(f.size) + " · they declined"; f.cancelBtn?.remove(); }
+      if (f && f.state === "offered") { f.state = "declined"; f.meta.textContent = fmtSize(f.size) + " · " + tr("they declined"); f.cancelBtn?.remove(); }
       break;
     }
     case "f-stop": {
       const o = s.outFiles.get(fr.id);
-      if (o && o.state !== "done") { o.state = "cancelled"; o.meta.textContent = fmtSize(o.size) + " · they stopped it"; o.cancelBtn?.remove(); }
+      if (o && o.state !== "done") { o.state = "cancelled"; o.meta.textContent = fmtSize(o.size) + " · " + tr("they stopped it"); o.cancelBtn?.remove(); }
       const f = s.inFiles.get(fr.id);
-      if (f && f.state !== "done") abortFile(f, "they cancelled");
+      if (f && f.state !== "done") abortFile(f, tr("they cancelled"));
       break;
     }
     case "f-chunk": {
       const f = s.inFiles.get(fr.id);
       if (!f || f.state !== "receiving" || fr.i !== f.next || typeof fr.d !== "string") return;
       let bytes;
-      try { bytes = b64bytes.dec(fr.d); } catch { return abortFile(f, "damaged", s); }
-      if (f.got + bytes.length > f.size) return abortFile(f, "bigger than announced", s);
+      try { bytes = b64bytes.dec(fr.d); } catch { return abortFile(f, tr("damaged"), s); }
+      if (f.got + bytes.length > f.size) return abortFile(f, tr("bigger than announced"), s);
       f.next++;
       f.got += bytes.length;
       if (!f.head) f.head = bytes.slice(0, 16);
@@ -1729,7 +2208,7 @@ async function onFileFrame(fr) {
     case "f-end": {
       const f = s.inFiles.get(fr.id);
       if (!f || f.state !== "receiving") return;
-      if (fr.n !== f.next || f.got !== f.size) return abortFile(f, "incomplete", s);
+      if (fr.n !== f.next || f.got !== f.size) return abortFile(f, tr("incomplete"), s);
       finishFile(f);
       break;
     }
@@ -1747,9 +2226,9 @@ async function acceptFile(s, f, yes, no) {
     } catch { /* they chose not to pick a place: keep it in the browser */ }
   }
   f.state = "receiving";
-  f.meta.textContent = fmtSize(f.size) + " · receiving…";
+  f.meta.textContent = fmtSize(f.size) + " · " + tr("receiving…");
   f.progress = cardBar(f.li);
-  f.stopBtn = cardButton(f.li, "Stop", "", () => { sendFrameFor(s, { t: "f-stop", id: f.id }); abortFile(f, "stopped"); });
+  f.stopBtn = cardButton(f.li, "Stop", "", () => { sendFrameFor(s, { t: "f-stop", id: f.id }); abortFile(f, tr("stopped")); });
   sendFrameFor(s, { t: "f-ok", id: f.id });
 }
 function abortFile(f, why, s) {
@@ -1765,7 +2244,7 @@ async function finishFile(f) {
   f.state = "done";
   f.stopBtn?.remove();
   if (f.writer) {
-    try { await f.writing; await f.writer.close(); } catch { f.meta.textContent = fmtSize(f.size) + " · couldn't save"; return; }
+    try { await f.writing; await f.writer.close(); } catch { f.meta.textContent = fmtSize(f.size) + " · " + tr("couldn't save"); return; }
     f.meta.textContent = fmtSize(f.size) + ` · saved as ${f.savedTo} ✓`;
     return;
   }
@@ -1774,8 +2253,8 @@ async function finishFile(f) {
   const blob = new Blob(f.parts, { type: type.mime });
   f.parts = [];
   const url = URL.createObjectURL(blob);
-  fileUrls.push(url);
-  f.meta.textContent = fmtSize(f.size) + " · received ✓";
+  (S?.fileUrls || fileUrls).push(url);
+  f.meta.textContent = fmtSize(f.size) + " · " + tr("received ✓");
   f.li.querySelector(".f-bar")?.remove();
   if (type.kind === "image" || type.kind === "video") {
     const box = document.createElement("div"); box.className = "f-media blurred";
@@ -1796,12 +2275,12 @@ async function finishFile(f) {
   }
   const a = document.createElement("a"); a.className = "f-btn"; a.href = url; a.download = f.name; a.textContent = "Save";
   a.rel = "noopener";
-  if (RISKY_EXT.test(f.name)) a.addEventListener("click", (e) => { if (!confirm(`"${f.name}" can run programs on your device. Only open it if you trust where it came from. Save anyway?`)) e.preventDefault(); });
+  if (RISKY_EXT.test(f.name)) a.addEventListener("click", (e) => { if (!confirm(tr("\"{0}\" can run programs on your device. Only open it if you trust where it came from. Save anyway?", f.name))) e.preventDefault(); });
   f.li.append(a);
 }
 function stopAllFiles(s) {
-  for (const f of s.outFiles?.values() || []) if (f.state === "offered" || f.state === "sending") { f.state = "cancelled"; f.meta.textContent = fmtSize(f.size) + " · chat ended"; f.cancelBtn?.remove(); }
-  for (const f of s.inFiles?.values() || []) if (f.state === "offered" || f.state === "receiving") { f.state = "failed"; f.parts = []; f.buf = []; try { f.writer?.abort(); } catch {} f.meta.textContent = fmtSize(f.size) + " · chat ended"; f.li.querySelectorAll(".f-btn").forEach((b) => b.remove()); }
+  for (const f of s.outFiles?.values() || []) if (f.state === "offered" || f.state === "sending") { f.state = "cancelled"; f.meta.textContent = fmtSize(f.size) + " · " + tr("chat ended"); f.cancelBtn?.remove(); }
+  for (const f of s.inFiles?.values() || []) if (f.state === "offered" || f.state === "receiving") { f.state = "failed"; f.parts = []; f.buf = []; try { f.writer?.abort(); } catch {} f.meta.textContent = fmtSize(f.size) + " · " + tr("chat ended"); f.li.querySelectorAll(".f-btn").forEach((b) => b.remove()); }
   // Files that finished stay viewable until the next chat starts.
 }
 // Received files stay viewable until the next chat starts, then are freed.
@@ -1813,7 +2292,447 @@ function freeFileUrls() { for (const u of fileUrls.splice(0)) URL.revokeObjectUR
   $("[data-attach]").addEventListener("click", () => { if (canSendFiles()) picker.click(); });
   picker.addEventListener("change", () => { for (const file of [...picker.files].slice(0, 5)) offerFile(file); picker.value = ""; });
   const log = $("#s-chat");
-  log.addEventListener("dragover", (e) => { if (S?.transport && !S.ended && e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); log.classList.add("drop"); } });
+  log.addEventListener("dragover", (e) => { S = A; if (S?.transport && !S.ended && e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); log.classList.add("drop"); } });
   log.addEventListener("dragleave", () => log.classList.remove("drop"));
   log.addEventListener("drop", (e) => { log.classList.remove("drop"); if (!e.dataTransfer?.files?.length) return; e.preventDefault(); for (const file of [...e.dataTransfer.files].slice(0, 5)) offerFile(file); });
+}
+
+
+// ---------------------------------------------------------------------------
+// Nicknames for saved contacts (stored only in your encrypted contact list)
+// ---------------------------------------------------------------------------
+function askNickname(chatId) {
+  const c = contactsList().find((x) => x.chatId === chatId);
+  if (!c) return;
+  const n = prompt(tr("Nickname for {0} (only you see it)", chatId), c.name && c.name !== chatId ? c.name : "");
+  if (n === null) return;
+  const name = cleanName(n).slice(0, 40) || chatId;
+  saveContacts(contactsList().map((x) => (x.chatId === chatId ? { ...x, name, savedAt: Date.now() } : x)));
+  if (A && A.name === chatId && current === "chat") $("[data-peer-name]").textContent = name;
+  renderChatTabs();
+  toast(name === chatId ? "Nickname removed" : `Saved as "${name}"`);
+}
+
+// ---------------------------------------------------------------------------
+// Switching a relayed chat to a direct link (for big files). Both must agree.
+// ---------------------------------------------------------------------------
+function askDirect(file) {
+  const s = S;
+  if (s.directAsked) return toast("Waiting for them to answer");
+  if (!confirm(`This file is bigger than ${fmtSize(RELAY_FILE_MAX)}, the limit while "Hide my IP" is on.\n\nSwitch this chat to a direct link? You both have to agree. A direct link shows your internet address to each other (it can reveal roughly where you are). Messages and files stay end-to-end encrypted.`)) return;
+  s.directAsked = true;
+  s.directFile = file;
+  sendFrameFor(s, { t: "direct-ask" });
+  sys("You asked to switch to a direct link for a big file. Waiting for them…");
+}
+function onDirectAsk() {
+  const s = S;
+  if (!s || s.transport !== "relay" || s.upgrading) return;
+  const li = sysWarn("They want to send a big file and asked to switch to a direct link. This shows your internet address to each other (it can reveal roughly where you are). Messages stay end-to-end encrypted.");
+  const yes = document.createElement("button"); yes.textContent = "Allow direct link";
+  const no = document.createElement("button"); no.textContent = "Keep my IP hidden";
+  yes.addEventListener("click", () => { li.remove(); if (!use(s) || s.ended) return; sendFrameFor(s, { t: "direct-ok" }); sys("Switching to a direct link…"); startUpgrade(); });
+  no.addEventListener("click", () => { li.remove(); if (!use(s) || s.ended) return; sendFrameFor(s, { t: "direct-no" }); });
+  li.append(document.createElement("br"), yes, " ", no);
+}
+function startUpgrade() {
+  if (!S || S.ended || S.transport !== "relay" || S.upgrading) return;
+  if (!S.ws || S.ws.readyState !== 1) return upgradeFailed();
+  S.upgrading = true;
+  S.pendingCandidates = S.pendingCandidates || [];
+  const mine = S;
+  S.upgradeTimer = setTimeout(() => { if (use(mine) && S.upgrading) upgradeFailed(); }, 20000);
+  startP2P().catch(() => upgradeFailed());
+}
+function finishUpgrade(dc) {
+  clearTimeout(S.upgradeTimer);
+  S.upgrading = false;
+  S.dc = dc;
+  S.transport = "p2p";
+  setLinkState("p2p", "Direct · peer-to-peer");
+  sys("Switched to a direct link. Big files can go now.");
+  lobbySend({ t: "p2p" });
+  S.iSentP2P = true;
+  maybeCloseLobby();
+  if (S.directFile) { const f = S.directFile; S.directFile = null; S.directAsked = false; offerFile(f); }
+}
+function upgradeFailed() {
+  if (!S) return;
+  clearTimeout(S.upgradeTimer);
+  const was = S.upgrading;
+  S.upgrading = false;
+  try { if (S.transport === "relay") { S.pc?.close(); S.pc = null; } } catch {}
+  S.directAsked = false; S.directFile = null;
+  if (was) sys("A direct link couldn't be made (a firewall or network may block it). The chat stays on the relay.");
+}
+
+// ---------------------------------------------------------------------------
+// Test bot: a practice chat that runs entirely on this device.
+// It uses two real encrypted sessions (yours and the bot's), so every message
+// and file goes through the same encryption as a real chat, just without a network.
+// ---------------------------------------------------------------------------
+const BOT_NAME = "Test bot";
+function openBot() {
+  const open = CHATS.find((c) => c.mode === "bot" && !c.ended);
+  if (open) return openChat(open);
+  if (liveChats().length >= MAX_LIVE_CHATS) return toast(tr("You have {0} chats open. Close one first.", MAX_LIVE_CHATS));
+  const mine = new Chat(), bot = new Chat();
+  let code;
+  try { code = mine.complete(bot.myPublic(), true); bot.complete(mine.myPublic(), false); } catch { return toast("Couldn't start the test bot"); }
+  S = newSession({ mode: "bot", chat: mine, name: BOT_NAME });
+  Object.assign(S, { bot: { chat: bot, files: new Map(), out: null }, initiator: true, peerLangs: myLangs(), peerAvatar: "p:robot", iKeep: false, theyKeep: false, sentContact: false });
+  A = S;
+  openChatScreen(code, false);
+  runLockchain(mine.myPublic(), bot.myPublic(), code);
+  S.transport = "bot";
+  setLinkState("p2p", "Test bot · runs only on your device");
+  chatReady();
+  const s = S;
+  setTimeout(() => botSay(s, "Hi! I'm the test bot. I live only on your device, but everything you send me is encrypted exactly like a real chat. Type help to see what I can do."), 500);
+}
+function botSend(s, obj) {
+  if (s.ended || !use(s)) return;
+  let ct;
+  try { ct = obj.t === "f-chunk" ? s.bot.chat.encryptBulk(JSON.stringify(obj)) : s.bot.chat.encrypt(JSON.stringify(obj)); } catch { return; }
+  onCipher(ct);
+}
+function botSay(s, text) {
+  botSend(s, { t: "typing" });
+  setTimeout(() => botSend(s, { t: "msg", body: text }), 350 + Math.min(text.length * 6, 900));
+}
+function randInt(n) { return crypto.getRandomValues(new Uint32Array(1))[0] % n; }
+const BOT_HELP = "Things you can type:\n• help — this list\n• echo <words> — I repeat your words\n• dice — roll a die\n• coin — flip a coin\n• time — your device's time\n• photo — I send you a test photo (you'll see the accept + blur steps)\n• safety — what the safety code means\n• ping — check I'm awake\nYou can also send me a photo, video or file with 📎 and I'll tell you if it arrived intact.";
+function botReceive(s, ct) {
+  if (s.ended || !use(s)) return;
+  let f;
+  try { f = JSON.parse(s.bot.chat.decrypt(ct)); } catch { return; }
+  switch (f.t) {
+    case "msg": {
+      const raw = String(f.body || "").trim();
+      const cmd = raw.toLowerCase();
+      if (["help", "hi", "hello", "start", "?", "menu"].includes(cmd)) return botSay(s, BOT_HELP);
+      if (cmd.startsWith("echo ")) return botSay(s, raw.slice(5).trim() || "…");
+      if (cmd === "dice" || cmd === "roll") return botSay(s, `🎲 You rolled a ${randInt(6) + 1}.`);
+      if (cmd === "coin" || cmd === "flip") return botSay(s, randInt(2) ? "🪙 Heads." : "🪙 Tails.");
+      if (cmd === "time") return botSay(s, `🕒 Your device says it's ${new Date().toLocaleString()}.`);
+      if (cmd === "ping") return botSay(s, "pong 🏓");
+      if (cmd === "safety") return botSay(s, `Our safety code is ${s.code}. In a real chat, both of you see the same code only if nobody is secretly in the middle — compare it with your partner, ideally by voice.`);
+      if (cmd === "photo" || cmd === "picture" || cmd === "image") return botSendPhoto(s);
+      return botSay(s, `You said: "${raw.slice(0, 300)}". It reached me encrypted and intact. Type help to see what I can do.`);
+    }
+    case "f-offer": {
+      if (!/^[0-9a-f]{16}$/.test(f.id) || !Number.isSafeInteger(f.size)) return;
+      s.bot.files.set(f.id, { name: cleanName(f.name), size: f.size, got: 0, next: 0 });
+      botSay(s, `Thanks! Accepting "${cleanName(f.name)}" (${fmtSize(f.size)})…`);
+      setTimeout(() => botSend(s, { t: "f-ok", id: f.id }), 300);
+      return;
+    }
+    case "f-chunk": {
+      const x = s.bot.files.get(f.id);
+      if (!x || f.i !== x.next || typeof f.d !== "string") return;
+      x.next++;
+      try { x.got += b64bytes.dec(f.d).length; } catch {}
+      return;
+    }
+    case "f-end": {
+      const x = s.bot.files.get(f.id);
+      if (!x) return;
+      s.bot.files.delete(f.id);
+      const ok = x.got === x.size && f.n === x.next;
+      return botSay(s, ok
+        ? `✅ "${x.name}" arrived intact: ${fmtSize(x.size)} in ${x.next} encrypted pieces, every one checked. In a real chat it goes straight to the other person's device — it's never uploaded.`
+        : `⚠ "${x.name}" didn't arrive complete (${fmtSize(x.got)} of ${fmtSize(x.size)}).`);
+    }
+    case "f-stop": {
+      s.bot.files.delete(f.id);
+      if (s.bot.out?.id === f.id) s.bot.out = null;
+      return botSay(s, "OK, stopped.");
+    }
+    case "f-ok": {
+      const o = s.bot.out;
+      if (o && o.id === f.id) botPump(s, o);
+      return;
+    }
+    case "f-no": {
+      if (s.bot.out?.id === f.id) { s.bot.out = null; botSay(s, "No problem — you declined it. In a real chat, declining means nothing is sent."); }
+      return;
+    }
+    default: return; // typing, id, keep, bye: nothing to do
+  }
+}
+async function botSendPhoto(s) {
+  const c = document.createElement("canvas");
+  c.width = 480; c.height = 320;
+  const x = c.getContext("2d");
+  const g = x.createLinearGradient(0, 0, 480, 320);
+  g.addColorStop(0, "#1b2a49"); g.addColorStop(1, "#f2b441");
+  x.fillStyle = g; x.fillRect(0, 0, 480, 320);
+  x.fillStyle = "rgba(255,255,255,.9)"; x.font = "bold 44px sans-serif"; x.textAlign = "center";
+  x.fillText("TEST PHOTO", 240, 150);
+  x.font = "20px sans-serif"; x.fillText("sent by the test bot · " + new Date().toLocaleTimeString(), 240, 195);
+  const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+  if (!blob || s.ended || !use(s)) return;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const id = newFileId();
+  s.bot.out = { id, bytes };
+  botSay(s, "Sending you a test photo. You'll be asked to accept it, and it stays blurred until you tap it.");
+  setTimeout(() => botSend(s, { t: "f-offer", id, name: "test-photo.png", size: bytes.length }), 700);
+}
+async function botPump(s, o) {
+  const CH = 32 * 1024;
+  let i = 0;
+  for (let off = 0; off < o.bytes.length; off += CH) {
+    if (s.ended || !use(s) || s.bot.out !== o) return;
+    botSend(s, { t: "f-chunk", id: o.id, i: i++, d: b64bytes.enc(o.bytes.subarray(off, off + CH)) });
+    await sleep(5);
+  }
+  botSend(s, { t: "f-end", id: o.id, n: i, size: o.bytes.length });
+  s.bot.out = null;
+}
+
+// ---------------------------------------------------------------------------
+// Group chat: everyone connects to everyone (a "mesh"), and each pair has its own
+// one-time keys. The server only introduces members by random numbers and, with
+// "Hide my IP" on, passes sealed bytes it can't read. Up to 8 people.
+// ---------------------------------------------------------------------------
+const GROUP_MAX = 8;
+const GROUP_RE = /^[2-9A-HJKMNP-Z]{10}$/;
+const fmtGroup = (c) => (c ? c.slice(0, 5) + "-" + c.slice(5) : "·····-·····");
+function startGroup(kind, code = null) {
+  if (!store.get("token")) return;
+  const name = prompt("Name to show in this group (not your username):", store.get("gname") || alias());
+  if (name === null) return;
+  const nm = cleanName(name).slice(0, 24) || alias();
+  store.set("gname", nm);
+  if (S && !S.ended && S.transport && !confirm("Start the group? This ends your current chat.")) return;
+  endChat("me", { silent: true });
+  leaveGroup();
+  let ws;
+  try { ws = new WebSocket(`${WS_BASE}/ws/direct`, ["blindchat", store.get("token")]); } catch { return toast("Couldn't connect"); }
+  const g = { ws, kind, code, me: null, host: kind === "new", name: nm, peers: new Map(), count: 0, ended: false, knocks: new Map(),
+    ping: setInterval(() => ws.readyState === 1 && ws.send("ping"), 25000) };
+  G = g;
+  show("group", { push: false });
+  $("[data-glog]").replaceChildren();
+  $("[data-group-code]").textContent = fmtGroup(code);
+  $("[data-ginput]").value = "";
+  gStatus();
+  gsys(kind === "new" ? "Creating your group…" : "Knocking on the group…");
+  ws.onmessage = (ev) => { if (G !== g) return; let m; try { m = JSON.parse(ev.data); } catch { return; } onGroupServer(g, m); };
+  ws.onclose = () => { if (G === g && !g.ended) { gsys("Lost the connection to the group server. People already connected directly can still be reached until they leave."); g.wsLost = true; gStatus(); } };
+}
+function gsend(g, obj) { if (g.ws?.readyState === 1) g.ws.send(JSON.stringify(obj)); }
+function onGroupServer(g, m) {
+  switch (m.t) {
+    case "hello":
+      gsend(g, g.kind === "new" ? { t: "g-create", name: g.name } : { t: "g-join", room: g.code, name: g.name });
+      break;
+    case "g-created":
+      g.code = m.room; g.me = m.me;
+      $("[data-group-code]").textContent = fmtGroup(g.code);
+      gsys("Your group is ready. Share the code with the people you want to invite — you'll decide who gets in.");
+      gStatus();
+      break;
+    case "g-waiting": gsys("Waiting for the host to let you in…"); break;
+    case "g-result": {
+      const why = { unavailable: "No open group has that code.", declined: "The host didn't let you in.", full: `That group is full (${GROUP_MAX} people).`, too_many: "Too many tries. Please wait a few minutes." }[m.r] || "Couldn't join.";
+      toast(why, 5000);
+      leaveGroup();
+      show("home", { push: false });
+      break;
+    }
+    case "g-joined":
+      g.me = m.me; g.code = m.room;
+      $("[data-group-code]").textContent = fmtGroup(g.code);
+      gsys("You're in. Connecting to everyone…");
+      for (const x of (m.members || []).slice(0, GROUP_MAX - 1)) if (typeof x.mid === "string") gPeerStart(g, x.mid, true);
+      gStatus();
+      break;
+    case "g-member": gsys("Someone new was let in. Connecting…"); break;
+    case "g-knock": gKnock(g, m.mid, m.name); break;
+    case "g-knock-gone": g.knocks.get(m.mid)?.remove(); g.knocks.delete(m.mid); break;
+    case "g-left": {
+      const p = g.peers.get(m.mid);
+      if (p) { gsys(tr("{0} left.", p.name || "Someone")); gPeerClose(p); g.peers.delete(m.mid); }
+      gStatus();
+      break;
+    }
+    case "g-host": g.host = true; gsys("You're the host now: you decide who can join."); gStatus(); break;
+    case "g-signal": gOnSignal(g, m.from, m.data); break;
+    case "g-relay": { let b; try { b = b64.dec(m.data); } catch { return; } gOnCipher(g, m.from, b); break; }
+    case "error": if (m.msg === "relay limit") gsys("This group has used up its relay allowance for this session."); break;
+  }
+}
+function gKnock(g, mid, name) {
+  if (!g.host || typeof mid !== "string") return;
+  const li = document.createElement("li");
+  li.className = "sys warn";
+  li.textContent = `"${cleanName(name).slice(0, 24)}" wants to join the group. Only let in people you invited.`;
+  const yes = document.createElement("button"); yes.textContent = "Let in";
+  const no = document.createElement("button"); no.textContent = "Decline";
+  yes.addEventListener("click", () => { gsend(g, { t: "g-admit", mid, ok: true }); li.remove(); g.knocks.delete(mid); });
+  no.addEventListener("click", () => { gsend(g, { t: "g-admit", mid, ok: false }); li.remove(); g.knocks.delete(mid); });
+  li.append(document.createElement("br"), yes, " ", no);
+  g.knocks.set(mid, li);
+  gAppend(li);
+}
+function gNewPeer(g, mid, initiator) {
+  const p = { mid, name: "", chat: new Chat(), initiator, transport: null, pc: null, dc: null, pending: [], code: null, timer: null };
+  g.peers.set(mid, p);
+  return p;
+}
+function gPeerStart(g, mid, initiator) {
+  if (g.peers.has(mid) || g.peers.size >= GROUP_MAX - 1) return;
+  const p = gNewPeer(g, mid, initiator);
+  gsend(g, { t: "g-signal", to: mid, data: { kx: p.chat.myPublic(), name: g.name, hide: hideIpOn() } });
+}
+async function gOnSignal(g, from, d) {
+  if (!d || typeof d !== "object" || typeof from !== "string") return;
+  let p = g.peers.get(from);
+  if (typeof d.kx === "string") {
+    if (!p) { if (g.peers.size >= GROUP_MAX - 1) return; p = gNewPeer(g, from, false); }
+    if (p.code) return;
+    p.name = cleanName(d.name).slice(0, 24) || "Someone";
+    try { p.code = p.chat.complete(d.kx, p.initiator); } catch { return; }
+    if (!p.initiator) gsend(g, { t: "g-signal", to: from, data: { kx: p.chat.myPublic(), name: g.name, hide: hideIpOn() } });
+    if (d.hide || hideIpOn()) gUseRelay(g, p);
+    else gStartP2P(g, p).catch(() => gUseRelay(g, p));
+    return;
+  }
+  if (!p) return;
+  if (d.fallback) { if (!p.transport) gUseRelay(g, p); return; }
+  if (!p.pc) { p.pending.push(d); return; }
+  try {
+    if (d.sdp) {
+      await p.pc.setRemoteDescription(d.sdp);
+      if (d.sdp.type === "offer") {
+        await p.pc.setLocalDescription(await p.pc.createAnswer());
+        gsend(g, { t: "g-signal", to: from, data: { sdp: p.pc.localDescription.toJSON() } });
+      }
+      for (const c of p.pending.splice(0)) await gOnSignal(g, from, c);
+    } else if (d.cand) {
+      if (!p.pc.remoteDescription) { p.pending.push(d); return; }
+      await p.pc.addIceCandidate(d.cand).catch(() => {});
+    }
+  } catch { gUseRelay(g, p, true); }
+}
+async function gStartP2P(g, p) {
+  if (typeof RTCPeerConnection === "undefined") throw new Error("no webrtc");
+  const pc = new RTCPeerConnection({ iceServers: await iceServers() });
+  if (G !== g || !g.peers.has(p.mid)) { pc.close(); return; }
+  p.pc = pc;
+  pc.onicecandidate = (e) => { if (e.candidate) gsend(g, { t: "g-signal", to: p.mid, data: { cand: e.candidate.toJSON() } }); };
+  pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" && !p.transport) gUseRelay(g, p, true); };
+  const attach = (dc) => {
+    dc.binaryType = "arraybuffer";
+    dc.onopen = () => { if (p.transport) return; clearTimeout(p.timer); p.dc = dc; p.transport = "p2p"; gReady(g, p); };
+    dc.onmessage = (e) => gOnCipher(g, p.mid, new Uint8Array(e.data));
+  };
+  if (p.initiator) {
+    attach(pc.createDataChannel("g", { ordered: true }));
+    await pc.setLocalDescription(await pc.createOffer());
+    gsend(g, { t: "g-signal", to: p.mid, data: { sdp: pc.localDescription.toJSON() } });
+  } else pc.ondatachannel = (e) => attach(e.channel);
+  p.timer = setTimeout(() => { if (!p.transport) gUseRelay(g, p, true); }, 9000);
+  for (const c of p.pending.splice(0)) await gOnSignal(g, p.mid, c);
+}
+function gUseRelay(g, p, tell = false) {
+  if (p.transport) return;
+  clearTimeout(p.timer);
+  if (tell) gsend(g, { t: "g-signal", to: p.mid, data: { fallback: true } });
+  try { p.pc?.close(); } catch {}
+  p.pc = null; p.dc = null;
+  p.transport = "relay";
+  gReady(g, p);
+}
+function gReady(g, p) {
+  gsys(p.transport === "p2p" ? tr("🔒 {0} connected · direct", p.name) : tr("🔒 {0} connected · relayed, still encrypted", p.name));
+  gStatus();
+}
+function gPeerClose(p) {
+  clearTimeout(p.timer);
+  try { p.dc?.close(); } catch {}
+  try { p.pc?.close(); } catch {}
+  try { p.chat.close(); p.chat.free(); } catch {}
+  p.transport = null;
+}
+function gOnCipher(g, from, bytes) {
+  const p = g.peers.get(from);
+  if (!p?.code || G !== g) return;
+  let f;
+  try { f = JSON.parse(p.chat.decrypt(bytes)); } catch { return; }
+  if (f.t !== "msg" || typeof f.body !== "string" || checkText(f.body)) return;
+  if (chatProblem(f.body)) return gsys(`A message from ${p.name} was hidden because it may be offensive.`);
+  gMsg(f.body, "them", p.name);
+}
+function gSendText(text) {
+  const g = G;
+  if (!g) return false;
+  const problem = checkText(text) || chatProblem(text);
+  if (problem) { if (text.trim()) toast(problem); return false; }
+  const live = [...g.peers.values()].filter((p) => p.transport);
+  if (!live.length) { toast("Nobody else is connected yet"); return false; }
+  const body = JSON.stringify({ t: "msg", body: text });
+  for (const p of live) {
+    let ct;
+    try { ct = p.chat.encrypt(body); } catch { continue; }
+    try {
+      if (p.transport === "p2p" && p.dc?.readyState === "open") p.dc.send(ct);
+      else gsend(g, { t: "g-relay", to: p.mid, data: b64.enc(ct) });
+    } catch {}
+  }
+  gMsg(text, "me", g.name);
+  return true;
+}
+function gAppend(li) {
+  const log = $("[data-glog]");
+  const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  log.append(li);
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+function gsys(text) { const li = document.createElement("li"); li.className = "sys"; li.textContent = text; gAppend(li); }
+function gMsg(text, who, name) {
+  const li = document.createElement("li");
+  li.className = "msg " + who;
+  if (who === "them") { const n = document.createElement("span"); n.className = "from"; n.textContent = name; li.append(n); }
+  const t = document.createElement("span"); t.textContent = text; li.append(t);
+  gAppend(li);
+  if (G) G.count++;
+}
+function gStatus() {
+  const g = G;
+  if (!g) return;
+  const live = [...g.peers.values()].filter((p) => p.transport).length;
+  $("[data-group-count]").textContent = !g.me ? "Connecting…" : `${live + 1} connected${g.host ? " · you're the host" : ""}`;
+}
+function leaveGroup() {
+  const g = G;
+  if (!g) return;
+  g.ended = true;
+  G = null;
+  clearInterval(g.ping);
+  gsend(g, { t: "g-leave" });
+  for (const p of g.peers.values()) gPeerClose(p);
+  g.peers.clear();
+  setTimeout(() => { try { g.ws.close(1000); } catch {} }, 150);
+}
+{
+  const form = $("[data-gcomposer]"), input = $("[data-ginput]");
+  form.addEventListener("submit", (e) => { e.preventDefault(); const t = input.value.replace(/\s+$/, ""); if (t && gSendText(t)) input.value = ""; });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+  $("[data-join-group]").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const code = e.currentTarget.code.value.toUpperCase().replace(/[^0-9A-Z]/g, "");
+    if (!GROUP_RE.test(code)) return toast("Enter a group code like K7Q2M-9DXPA");
+    e.currentTarget.code.value = "";
+    startGroup("join", code);
+  });
+}
+
+// Chat filter (App Store rule for user content): refuse slurs, threats and
+// requests for money before they are sent, and hide them if they arrive.
+const CHAT_BLOCK = ["nigger", "nigga", "faggot", "retard", "kys", "kill yourself", "rape", "cashapp", "venmo", "send money", "gift card", "bitcoin", "onlyfans"];
+function chatProblem(text) {
+  const t = " " + text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ";
+  return CHAT_BLOCK.some((w) => t.includes(" " + w + " ")) ? "That message can't be sent. Please keep it kind, and never ask for money." : "";
 }

@@ -63,6 +63,7 @@
       </div>
       <p class="fine"><span class="badge-18">18+</span> Only for adults. Be kind, stay anonymous.</p>
       <p class="fine"><a href="#" data-go="about">About · Contact · Custom software</a></p>
+      <p class="fine"><select class="ui-lang" data-ui-lang aria-label="App language"></select></p>
     </div>
   </section>
 
@@ -126,6 +127,28 @@
           <button class="link-btn small" data-go="avatar">Change your look →</button>
         </div>
       </div>
+      <section class="id-card open-chats" data-chat-wrap hidden aria-label="Open chats">
+        <div class="id-head">
+          <svg class="ico"><use href="#i-lock"/></svg>
+          <span class="mode-kicker">Your chats</span>
+          <span class="listen on" data-chats-unread hidden></span>
+        </div>
+        <div class="chat-tabs" data-chat-tabs="home"></div>
+        <p class="muted small">Kept only while you're logged in on this device. Logging out deletes them.</p>
+      </section>
+      <section class="id-card inbox-card" data-inbox-wrap hidden aria-label="Offline messages">
+        <div class="id-head">
+          <svg class="ico"><use href="#i-key"/></svg>
+          <span class="mode-kicker">Messages while you were away</span>
+          <span class="listen on" data-inbox-count></span>
+        </div>
+        <ol class="mail-list" data-inbox></ol>
+        <div class="row">
+          <button class="btn small" type="button" data-compose-new>✉ Write a message</button>
+          <button class="link-btn small" type="button" data-inbox-clear>Delete all</button>
+        </div>
+        <p class="muted small">Messages are kept on this device until you delete them or log out. Only you can open them.</p>
+      </section>
       <button class="mode-card" data-start="talk">
         <span class="mode-kicker">Mode 1</span>
         <span class="mode-title">Talk</span>
@@ -140,16 +163,49 @@
         <div class="around-list" data-around></div>
         <button class="link-btn small" data-go="settings">Your languages: <span data-my-langs>—</span> · change</button>
       </section>
-      <button class="mode-card date" data-start="date">
-        <span class="mode-kicker">Mode 2</span>
-        <span class="mode-title">Date <svg class="heart" aria-hidden="true"><use href="#i-heart"/></svg></span>
-        <span class="mode-desc">Someone who's looking for someone like you. Words first, faces never.</span>
-        <span class="mode-go">Find a match →</span>
+      <section class="id-card online-card" aria-label="Who's online">
+        <div class="id-head">
+          <svg class="ico"><use href="#i-id"/></svg>
+          <span class="mode-kicker">Who's online</span>
+          <span class="muted small" data-online-count></span>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <b>Show me in the list</b>
+            <p class="muted small">See who's online and pick who to chat with. People in the list see your username.</p>
+          </div>
+          <label class="switch"><input type="checkbox" id="opt-online"><span></span></label>
+        </div>
+        <div data-online-wrap hidden>
+          <p class="muted small" data-online-me></p>
+          <div class="around-list" data-online></div>
+        </div>
+      </section>
+      <section class="id-card talked-card" aria-label="People you talked to">
+        <div class="id-head">
+          <svg class="ico"><use href="#i-key"/></svg>
+          <span class="mode-kicker">People you talked to</span>
+        </div>
+        <ol class="contact-list" data-talked></ol>
+        <div class="toggle-row">
+          <div>
+            <b>Keep this list after I log out</b>
+            <p class="muted small">Only usernames, never messages. Kept locked with your password. Off: the list is deleted when you log out.</p>
+          </div>
+          <label class="switch"><input type="checkbox" id="opt-keep-talked"><span></span></label>
+        </div>
+        <button class="link-btn small" type="button" data-talked-clear hidden>Clear the list</button>
+      </section>
+      <button class="mode-card bot-card" data-action="bot">
+        <span class="mode-kicker">Practice</span>
+        <span class="mode-title">Test bot</span>
+        <span class="mode-desc">Try messages, photos and files with a bot that runs only on your device. Same encryption as a real chat.</span>
+        <span class="mode-go">Open the test chat →</span>
       </button>
       <div class="id-card">
         <div class="id-head">
           <svg class="ico"><use href="#i-id"/></svg>
-          <span class="mode-kicker">Mode 3 · Private line</span>
+          <span class="mode-kicker">Mode 2 · Private line</span>
           <span class="listen" data-listen>offline</span>
         </div>
         <p class="id-label">Your Chat ID</p>
@@ -178,16 +234,24 @@
         </div>
         <p class="muted small">Only you can see this list. It's locked with your password before it's backed up, so it follows you to any device and we can't read it. In a chat, tap <b>☆ Keep in touch</b>: if you both agree, you'll be saved in each other's contacts.</p>
       </section>
-      <button class="link-btn" data-go="profile">Edit date profile <span data-profile-summary class="muted"></span></button>
-
-      <div class="toggle-row">
-        <div>
-          <b>Prefer people near me</b>
-          <p class="muted">Uses a rough area of about 150 km. Your exact location never leaves this device, and the other person only sees "nearby".</p>
+      <section class="id-card group-card" aria-label="Group chat">
+        <div class="id-head">
+          <svg class="ico"><use href="#i-chain"/></svg>
+          <span class="mode-kicker">Mode 3 · Group chat</span>
         </div>
+        <p class="muted small">Up to 8 people. Everyone connects straight to everyone else, and every pair has its own end-to-end encryption. You decide who gets in.</p>
+        <button class="btn primary" type="button" data-action="group-new">Start a group</button>
+        <form class="find-id" data-join-group autocomplete="off">
+          <label for="join-group-input" class="sr">Group code</label>
+          <input id="join-group-input" class="mono" name="code" placeholder="Group code" maxlength="11" autocapitalize="characters" spellcheck="false">
+          <button class="btn" type="submit">Join</button>
+        </form>
+      </section>
+      <div hidden>
+        <button class="link-btn" data-go="profile">Edit date profile <span data-profile-summary class="muted"></span></button>
         <label class="switch"><input type="checkbox" id="opt-area"><span></span></label>
+        <p class="muted small" data-area-status></p>
       </div>
-      <p class="muted small" data-area-status></p>
     </div>
   </section>
 
@@ -244,8 +308,10 @@
 
   <!-- ============ CHAT ============ -->
   <section class="screen chat-screen" id="s-chat" data-screen hidden>
+    <div class="chat-tabs top" data-chat-tabs="chat" hidden></div>
     <header class="chat-head">
-      <button class="icon-btn" data-action="end" aria-label="End chat">✕</button>
+      <button class="icon-btn" data-action="chats-home" aria-label="Home (your chats keep going)" title="Home (your chats keep going)">←</button>
+      <button class="icon-btn" data-action="end" aria-label="End chat" title="End chat">✕</button>
       <span class="peer-av" data-peer-avatar></span>
       <div class="who">
         <b data-peer-name>Stranger</b>
@@ -271,13 +337,14 @@
       </ol>
     </div>
     <div class="peer-card" data-peer-card hidden></div>
-    <ol class="log" data-log aria-live="polite"></ol>
+    <div class="logs" data-logs></div>
     <div class="typing" data-typing hidden>Stranger is typing…</div>
     <div class="ended" data-ended hidden>
       <p data-ended-text>Stranger left the chat.</p>
       <div class="row">
-        <button class="btn primary" data-action="next">Find someone new</button>
+        <button class="btn primary" data-action="next" data-next>Find someone new</button>
         <button class="btn ghost" data-action="home">Home</button>
+        <button class="btn ghost" data-action="close-chat">Close this chat</button>
       </div>
     </div>
     <form class="composer" data-composer>
@@ -289,7 +356,7 @@
     <div class="chat-foot">
       <span class="muted small" data-count></span>
       <button class="link-btn small keep" data-action="keep">☆ Keep in touch</button>
-      <button class="link-btn small" data-action="next">Skip to next →</button>
+      <button class="link-btn small" data-action="next" data-next>Skip to next →</button>
     </div>
   </section>
 
@@ -316,6 +383,25 @@
   <section class="screen" id="s-settings" data-screen hidden>
     <header class="bar"><button class="icon-btn" data-go="home" aria-label="Back">←</button><h2>Settings</h2></header>
     <div class="settings">
+      <div class="lang-box">
+        <label for="opt-ui-lang"><b>App language</b></label>
+        <select id="opt-ui-lang" class="ui-lang" data-ui-lang></select>
+        <p class="muted small">Translations are made in advance and stay on your device.</p>
+      </div>
+      <form class="lang-box" id="f-mailbox">
+        <div class="toggle-row">
+          <div>
+            <b>Receive messages while I'm offline</b>
+            <p class="muted small">Off by default. Messages are locked on the sender's device so only you can open them. The server keeps the locked message until you log in, then deletes it.</p>
+          </div>
+          <label class="switch"><input type="checkbox" name="on"><span></span></label>
+        </div>
+        <div class="mailbox-opts" data-mailbox-opts hidden>
+          <label>Keep messages for <input type="number" name="days" min="1" max="15" value="7" inputmode="numeric"> days (1–15)</label>
+          <label>Accept up to <input type="number" name="daily" min="1" max="100" value="50" inputmode="numeric"> messages a day (1–100)</label>
+          <p class="muted small">Anyone who knows your username or Chat ID can leave you a message, except people you blocked. They see that you accept messages. Messages that wait longer than your limit are deleted unread.</p>
+        </div>
+      </form>
       <form class="lang-box" id="f-langs">
         <b>Languages I can chat in</b>
         <p class="muted small">Tap in order: the first one is your main language. Shown to people next to your random name.</p>
@@ -341,6 +427,35 @@
           <label><input type="checkbox" name="lang" value="tr"><span>Türkçe</span></label>
           <label><input type="checkbox" name="lang" value="nl"><span>Nederlands</span></label>
           <label><input type="checkbox" name="lang" value="pl"><span>Polski</span></label>
+          <label><input type="checkbox" name="lang" value="zh-TW"><span>繁體中文</span></label>
+          <label><input type="checkbox" name="lang" value="km"><span>ខ្មែរ</span></label>
+          <label><input type="checkbox" name="lang" value="lo"><span>ລາວ</span></label>
+          <label><input type="checkbox" name="lang" value="my"><span>မြန်မာ</span></label>
+          <label><input type="checkbox" name="lang" value="bn"><span>বাংলা</span></label>
+          <label><input type="checkbox" name="lang" value="ta"><span>தமிழ்</span></label>
+          <label><input type="checkbox" name="lang" value="te"><span>తెలుగు</span></label>
+          <label><input type="checkbox" name="lang" value="mr"><span>मराठी</span></label>
+          <label><input type="checkbox" name="lang" value="ne"><span>नेपाली</span></label>
+          <label><input type="checkbox" name="lang" value="si"><span>සිංහල</span></label>
+          <label><input type="checkbox" name="lang" value="ur"><span>اردو</span></label>
+          <label><input type="checkbox" name="lang" value="fa"><span>فارسی</span></label>
+          <label><input type="checkbox" name="lang" value="he"><span>עברית</span></label>
+          <label><input type="checkbox" name="lang" value="el"><span>Ελληνικά</span></label>
+          <label><input type="checkbox" name="lang" value="ro"><span>Română</span></label>
+          <label><input type="checkbox" name="lang" value="cs"><span>Čeština</span></label>
+          <label><input type="checkbox" name="lang" value="sk"><span>Slovenčina</span></label>
+          <label><input type="checkbox" name="lang" value="hu"><span>Magyar</span></label>
+          <label><input type="checkbox" name="lang" value="bg"><span>Български</span></label>
+          <label><input type="checkbox" name="lang" value="sr"><span>Српски</span></label>
+          <label><input type="checkbox" name="lang" value="hr"><span>Hrvatski</span></label>
+          <label><input type="checkbox" name="lang" value="lt"><span>Lietuvių</span></label>
+          <label><input type="checkbox" name="lang" value="sv"><span>Svenska</span></label>
+          <label><input type="checkbox" name="lang" value="da"><span>Dansk</span></label>
+          <label><input type="checkbox" name="lang" value="nb"><span>Norsk</span></label>
+          <label><input type="checkbox" name="lang" value="fi"><span>Suomi</span></label>
+          <label><input type="checkbox" name="lang" value="mn"><span>Монгол</span></label>
+          <label><input type="checkbox" name="lang" value="sw"><span>Kiswahili</span></label>
+          <label><input type="checkbox" name="lang" value="af"><span>Afrikaans</span></label>
         </div>
       </form>
       <div class="toggle-row">
@@ -379,6 +494,27 @@
   </section>
 
   <!-- ============ RULES ============ -->
+  <!-- ============ GROUP CHAT ============ -->
+  <section class="screen chat-screen" id="s-group" data-screen hidden>
+    <header class="chat-head">
+      <button class="icon-btn" data-action="group-leave" aria-label="Leave the group">✕</button>
+      <div class="who">
+        <b>Group chat</b>
+        <span class="link-state" data-group-count>Connecting…</span>
+      </div>
+    </header>
+    <button class="seal" data-action="copy-group">
+      <svg class="ico lock" aria-hidden="true"><use href="#i-lock"/></svg>
+      <span>Invite code · tap to copy<br><b class="mono" data-group-code>·····-·····</b></span>
+    </button>
+    <p class="muted small group-note" data-group-note>Share the code only with people you want in. The host lets each person in.</p>
+    <ol class="log" data-glog aria-live="polite"></ol>
+    <form class="composer" data-gcomposer>
+      <textarea data-ginput rows="1" maxlength="1000" placeholder="Message the group" autocomplete="off" spellcheck="true"></textarea>
+      <button class="send" type="submit" aria-label="Send to the group">↑</button>
+    </form>
+  </section>
+
   <section class="screen" id="s-rules" data-screen hidden>
     <header class="bar"><button class="icon-btn" data-back aria-label="Back">←</button><h2>Rules and safety</h2></header>
     <article class="prose">
@@ -396,7 +532,7 @@
         <li>Never share your full name, address, workplace, school, phone number or social media.</li>
         <li>Nobody here needs your money, passwords or codes. Anyone who asks is scamming you.</li>
         <li>Screenshots can't be blocked on every device. Write as if what you say could be kept.</li>
-        <li>If you decide to meet someone from Date mode: meet in a busy public place, tell a friend, and get there and back on your own.</li>
+        <li>If you decide to meet someone you met here: meet in a busy public place, tell a friend, and get there and back on your own.</li>
         <li>Anything feels wrong? Tap <b>⚑</b> to report. Reporting also blocks them — you'll never be matched again.</li>
         <li>For anything urgent or serious, email <a href="mailto:hung108phung@gmail.com?subject=Blind%20Chat%20safety%20report">hung108phung@gmail.com</a>.</li>
       </ul>
@@ -447,6 +583,20 @@
   </section>
 
   <!-- ============ REPORT SHEET ============ -->
+  <div class="sheet-wrap" data-compose hidden>
+    <form class="sheet" id="f-compose" autocomplete="off">
+      <h3>Leave a message</h3>
+      <label class="field">To <input name="to" placeholder="@username or Chat ID" maxlength="21" spellcheck="false" autocapitalize="none"></label>
+      <label class="field">Message <textarea name="body" rows="4" maxlength="1000"></textarea></label>
+      <p class="muted small" data-compose-me></p>
+      <p class="muted small">It's locked on this device so only they can open it, and waits for them on the server until they log in.</p>
+      <p class="error" data-error role="alert"></p>
+      <div class="row">
+        <button class="btn primary" type="submit">Send</button>
+        <button class="btn ghost" type="button" data-compose-close>Cancel</button>
+      </div>
+    </form>
+  </div>
   <div class="sheet-wrap" data-sheet hidden>
     <form class="sheet" id="f-report">
       <h3>Report this person</h3>

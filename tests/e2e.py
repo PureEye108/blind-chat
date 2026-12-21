@@ -133,7 +133,7 @@ def main():
         a.click("[aria-label=Settings]")
         a.screenshot(path=f"{SHOTS}/08-settings.png")
         a.once("dialog", lambda d: d.accept())
-        a.click("text=Log out")
+        a.click("[data-action=logout]")
         a.click("text=I have an account")
         a.fill("#f-login [name=username]", ua.upper())
         a.fill("#f-login [name=password]", "wrong password here")
@@ -183,7 +183,7 @@ def main():
         wait_ready(b)
         expect(b.locator("[data-peer-name]")).to_have_text(alias_a)
         expect(b.locator("[data-peer-avatar] svg")).to_have_count(1)
-        expect(b.locator("[data-log]")).to_contain_text("chats in English")
+        expect(b.locator("#s-chat .log:not([hidden])")).to_contain_text("chats in English")
         print("ok  waiting list shows random name + language; picking a person connects to them")
         code_a = a.inner_text("[data-safety]")
         code_b = b.inner_text("[data-safety]")
@@ -191,13 +191,13 @@ def main():
         expect(a.locator("[data-link-state]")).to_contain_text("peer-to-peer", timeout=10000)
         print("ok  matched, same safety code", code_a, "| link:", a.inner_text("[data-link-state]"))
         send(a, "hey, anyone there?")
-        expect(b.locator(".msg.them")).to_have_text("hey, anyone there?", timeout=10000)
+        expect(b.locator("#s-chat .log:not([hidden]) .msg.them")).to_have_text("hey, anyone there?", timeout=10000)
         send(b, "hi! yes 👋 https://example.com is just text here")
-        expect(a.locator(".msg.them")).to_contain_text("hi! yes", timeout=10000)
+        expect(a.locator("#s-chat .log:not([hidden]) .msg.them")).to_contain_text("hi! yes", timeout=10000)
         assert a.locator(".msg.them a").count() == 0, "links must not be clickable"
         send(a, "nice. what are you up to tonight?")
         send(b, "reading, mostly")
-        expect(a.locator(".msg.them").nth(1)).to_have_text("reading, mostly", timeout=10000)
+        expect(a.locator("#s-chat .log:not([hidden]) .msg.them").nth(1)).to_have_text("reading, mostly", timeout=10000)
         time.sleep(0.5)
         a.screenshot(path=f"{SHOTS}/05-chat-p2p.png")
         b.screenshot(path=f"{SHOTS}/05b-chat-other-side.png")
@@ -212,10 +212,10 @@ def main():
 
         # --- Keep in touch: both agree -> saved in each other's contacts ---
         a.click("[data-action=keep]")
-        expect(b.locator("[data-log]")).to_contain_text("would like to keep in touch", timeout=10000)
+        expect(b.locator("#s-chat .log:not([hidden])")).to_contain_text("would like to keep in touch", timeout=10000)
         b.click("[data-action=keep]")
-        expect(a.locator("[data-log]")).to_contain_text("to your contacts", timeout=10000)
-        expect(b.locator("[data-log]")).to_contain_text("to your contacts", timeout=10000)
+        expect(a.locator("#s-chat .log:not([hidden])")).to_contain_text("to your contacts", timeout=10000)
+        expect(b.locator("#s-chat .log:not([hidden])")).to_contain_text("to your contacts", timeout=10000)
         print("ok  keep in touch: mutual consent saves each other's Chat ID")
 
         # partner leaves -> other side told
@@ -239,9 +239,9 @@ def main():
         expect(a.locator("[data-link-state]")).to_contain_text("Relayed", timeout=10000)
         expect(b.locator("[data-link-state]")).to_contain_text("Relayed", timeout=15000)
         send(a, "through the relay now")
-        expect(b.locator(".msg.them")).to_have_text("through the relay now", timeout=10000)
+        expect(b.locator("#s-chat .log:not([hidden]) .msg.them")).to_have_text("through the relay now", timeout=10000)
         send(b, "still encrypted?")
-        expect(a.locator(".msg.them")).to_have_text("still encrypted?", timeout=10000)
+        expect(a.locator("#s-chat .log:not([hidden]) .msg.them")).to_have_text("still encrypted?", timeout=10000)
         print("ok  relay mode both ways")
         file_test(b, a, "relay", 2)
 
@@ -267,42 +267,36 @@ def main():
         a.click("[data-action=cancel-search]")
         b.click("[data-action=cancel-search]")
 
-        # --- Date mode with a third person ---
+        # --- third person, and the test bot ---
         c_ctx = browser.new_context(viewport={"width": 390, "height": 800}, device_scale_factor=2)
         c = c_ctx.new_page()
         c.on("pageerror", lambda e: errors.append(f"C: {e}"))
         uc = uname("cara")
         signup(c, uc)
-        # A: man seeking women; C: woman seeking men
-        a.locator("#opt-hide-ip").page  # noqa
-        for pg, g, seek, age, about in ((a, "man", ["woman"], "31", "Night owl. Terrible cook."), (c, "woman", ["man"], "29", "Books, long walks, bad puns.")):
-            pg.click("[data-start=date]")
-            expect(pg.locator("#s-profile")).to_be_visible()
-            pg.locator(f"#f-profile [name=gender][value={g}] + span").click()
-            for s in seek:
-                pg.locator(f"#f-profile [name=seek][value={s}] + span").click()
-            pg.fill("#f-profile [name=age]", age)
-            pg.fill("#f-profile [name=about]", about)
-            if pg is c:
-                c.screenshot(path=f"{SHOTS}/09-date-profile.png")
-            pg.click("#f-profile button[type=submit]")
-            time.sleep(0.5)
-        wait_ready(a)
-        wait_ready(c)
-        expect(a.locator("[data-peer-card]")).to_contain_text("woman, 29", timeout=10000)
-        expect(c.locator("[data-peer-card]")).to_contain_text("man, 31", timeout=10000)
-        send(c, "hi, I like your profile")
-        expect(a.locator(".msg.them")).to_have_text("hi, I like your profile", timeout=10000)
-        time.sleep(0.4)
-        c.screenshot(path=f"{SHOTS}/10-date-chat.png")
-        print("ok  date mode: matched by preference, profiles exchanged encrypted")
-
-        # --- Find by Chat ID (private line) ---
+        assert a.locator("[data-start=date]").count() == 0, "Date mode should be gone"
+        a.click("[data-action=bot]")
+        expect(a.locator("[data-peer-name]")).to_have_text("Test bot", timeout=10000)
+        expect(a.locator("#s-chat .log:not([hidden]) .msg.them").first).to_contain_text("I'm the test bot", timeout=10000)
+        send(a, "dice")
+        expect(a.locator("#s-chat .log:not([hidden]) .msg.them").last).to_contain_text("You rolled", timeout=10000)
+        send(a, "photo")
+        card = a.locator(".file-card.them").last
+        expect(card).to_contain_text("test-photo.png", timeout=10000)
+        card.locator("button", has_text="Accept").click()
+        expect(card).to_contain_text("received", timeout=15000)
+        card.locator(".f-cover").click()
+        assert card.locator(".f-media img").evaluate("i => i.decode().then(() => i.naturalWidth)") == 480
+        import tempfile as _tf, os as _os
+        _p = _os.path.join(_tf.mkdtemp(), "hello.txt"); open(_p, "w").write("hello bot " * 5000)
+        a.set_input_files("[data-file-input]", _p)
+        expect(a.locator("#s-chat .log:not([hidden]) .msg.them").last).to_contain_text("arrived intact", timeout=15000)
+        a.screenshot(path=f"{SHOTS}/09-test-bot.png")
+        print("ok  test bot: commands, photo (accept + blur), file check")
         a.once("dialog", lambda d: d.accept())
         a.click("[data-action=end]")
         a.click("[data-ended] [data-action=home]")
-        expect(c.locator("[data-ended]")).to_be_visible(timeout=10000)
-        c.click("[data-ended] [data-action=home]")
+
+        # --- Find by Chat ID (private line) ---
         for pg in (a, b, c):
             if not pg.locator("#s-home").is_visible():
                 pg.goto(BASE); pg.wait_for_selector("html[data-ready='1']")
@@ -344,12 +338,28 @@ def main():
         assert a.inner_text("[data-safety]") == c.inner_text("[data-safety]")
         c.screenshot(path=f"{SHOTS}/13-lockchain.png")
         send(c, "it's me, from the private line")
-        expect(a.locator(".msg.them")).to_have_text("it's me, from the private line", timeout=10000)
+        expect(a.locator("#s-chat .log:not([hidden]) .msg.them")).to_have_text("it's me, from the private line", timeout=10000)
         send(a, "got it 🔒")
-        expect(c.locator(".msg.them")).to_have_text("got it 🔒", timeout=10000)
+        expect(c.locator("#s-chat .log:not([hidden]) .msg.them")).to_have_text("got it 🔒", timeout=10000)
         time.sleep(4)
         c.screenshot(path=f"{SHOTS}/14-direct-chat.png")
         print("ok  find by ID: request, accept, encrypted chat")
+        # Requests still arrive during a chat: B calls C while C talks to A; C declines.
+        expect(c.locator("[data-listen]")).to_have_text("listening", timeout=15000)
+        id_b = b.inner_text("[data-chat-id]")
+        b.fill("#find-id-input", id_c)
+        b.click("[data-find-id] button[type=submit]")
+        expect(c.locator("[data-incoming]")).to_be_visible(timeout=15000)
+        c.click("[data-action=decline-call]")
+        expect(b.locator("[data-toast]")).to_contain_text("declined", timeout=15000)
+        expect(c.locator("#s-chat .log:not([hidden]) .msg.them").last).to_have_text("got it 🔒")
+        print("ok  requests still arrive during a chat")
+        # Save + nickname
+        a.click(".chat-foot .keep")
+        a.once("dialog", lambda d: d.accept("Cara from the park"))
+        a.locator("#s-chat .log:not([hidden]) .sys button", has_text="Give them a nickname").click()
+        expect(a.locator("[data-peer-name]")).to_have_text("Cara from the park", timeout=5000)
+        print("ok  saved contact with a nickname")
         # rotate ID
         a.once("dialog", lambda d: d.accept())
         a.click("[data-action=end]")
@@ -359,6 +369,89 @@ def main():
         expect(a.locator("[data-chat-id]")).not_to_have_text(id_a, timeout=10000)
         print("ok  Chat ID can be changed")
 
+        # --- Group chat: C hosts, A and D join; B is blocked with A so can't join ---
+        d_ctx = browser.new_context(viewport={"width": 390, "height": 800}, device_scale_factor=2)
+        dd = d_ctx.new_page()
+        dd.on("pageerror", lambda e: errors.append(f"D: {e}"))
+        signup(dd, uname("dan"))
+        for pg in (a, c):
+            if not pg.locator("#s-home").is_visible():
+                pg.goto(BASE); pg.wait_for_selector("html[data-ready='1']")
+        c.once("dialog", lambda d: d.accept("Cy"))
+        c.click("[data-action=group-new]")
+        expect(c.locator("[data-group-code]")).not_to_have_text("·····-·····", timeout=15000)
+        gcode = c.inner_text("[data-group-code]")
+        def join(pg, name):
+            pg.fill("#join-group-input", gcode)
+            pg.once("dialog", lambda d: d.accept(name))
+            pg.click("[data-join-group] button[type=submit]")
+        join(a, "Ann")
+        knock = c.locator(".sys.warn", has_text="Ann")
+        expect(knock).to_be_visible(timeout=15000)
+        knock.locator("button", has_text="Let in").click()
+        join(dd, "Dee")
+        knock = c.locator(".sys.warn", has_text="Dee")
+        expect(knock).to_be_visible(timeout=15000)
+        knock.locator("button", has_text="Let in").click()
+        for pg in (a, c, dd):
+            expect(pg.locator("[data-group-count]")).to_contain_text("3 connected", timeout=30000)
+        a.fill("[data-ginput]", "hello group")
+        a.click("[data-gcomposer] .send")
+        for pg in (c, dd):
+            expect(pg.locator("[data-glog] .msg.them").last).to_contain_text("hello group", timeout=10000)
+            expect(pg.locator("[data-glog] .msg.them .from").last).to_have_text("Ann")
+        dd.fill("[data-ginput]", "hi from Dee")
+        dd.click("[data-gcomposer] .send")
+        for pg in (a, c):
+            expect(pg.locator("[data-glog] .msg.them").last).to_contain_text("hi from Dee", timeout=10000)
+        b.goto(BASE); b.wait_for_selector("html[data-ready='1']")
+        b.fill("#join-group-input", gcode)
+        b.once("dialog", lambda d: d.accept("Bo"))
+        b.click("[data-join-group] button[type=submit]")
+        expect(b.locator("[data-toast]")).to_contain_text("No open group", timeout=15000)
+        c.screenshot(path=f"{SHOTS}/15-group.png")
+        dd.once("dialog", lambda d: d.accept())
+        dd.click("[data-action=group-leave]")
+        expect(a.locator("[data-glog] .sys", has_text="Dee left")).to_be_visible(timeout=10000)
+        print("ok  group chat: host lets people in, 3-way encrypted messages, blocked person kept out, leaving is seen")
+        a.once("dialog", lambda d: d.accept())
+        a.click("[data-action=group-leave]")
+        c.once("dialog", lambda d: d.accept())
+        c.click("[data-action=group-leave]")
+
+        # --- Big file with "Hide my IP" on: switch the chat to a direct link (both agree) ---
+        for pg in (a, c):
+            pg.evaluate("localStorage.setItem('bc.hideIp', 'true')")
+            pg.goto(BASE); pg.wait_for_selector("html[data-ready='1']")
+            expect(pg.locator("[data-listen]")).to_have_text("listening", timeout=15000)
+        id_a2 = a.inner_text("[data-chat-id]")
+        c.fill("#find-id-input", id_a2)
+        c.click("[data-find-id] button[type=submit]")
+        expect(a.locator("[data-incoming]")).to_be_visible(timeout=15000)
+        a.click("[data-action=accept-call]")
+        wait_ready(a); wait_ready(c)
+        expect(c.locator("[data-link-state]")).to_contain_text("Relayed", timeout=10000)
+        import os as _os2, tempfile as _tf2, hashlib as _hl
+        big = _os2.path.join(_tf2.mkdtemp(), "movie.bin"); data = _os2.urandom(51 * 1024 * 1024 + 7); open(big, "wb").write(data)
+        c.once("dialog", lambda d: d.accept())
+        c.set_input_files("[data-file-input]", big)
+        allow = a.locator("#s-chat .log:not([hidden]) .sys.warn button", has_text="Allow direct link")
+        expect(allow).to_be_visible(timeout=10000)
+        allow.click()
+        expect(c.locator("[data-link-state]")).to_contain_text("Direct", timeout=30000)
+        card = a.locator(".file-card.them").last
+        expect(card).to_contain_text("movie.bin", timeout=20000)
+        card.locator("button", has_text="Accept").click()
+        expect(card).to_contain_text("received", timeout=240000)
+        with a.expect_download() as dl:
+            card.locator("a.f-btn", has_text="Save").click()
+        saved = _os2.path.join(_tf2.mkdtemp(), "m.bin"); dl.value.save_as(saved)
+        assert _hl.sha256(open(saved, "rb").read()).digest() == _hl.sha256(data).digest()
+        print("ok  big file with IP hidden: both agreed, chat switched to direct, 51 MB arrived byte-perfect")
+        a.once("dialog", lambda d: d.accept())
+        a.click("[data-action=end]")
+        a.click("[data-ended] [data-action=home]")
+
         # --- contacts survive logging out and in (encrypted backup) ---
         b.reload(); b.wait_for_selector("html[data-ready='1']")
         expect(b.locator("[data-contacts] .contact")).to_have_count(1, timeout=10000)
@@ -366,7 +459,7 @@ def main():
         b.screenshot(path=f"{SHOTS}/16-contacts.png")
         b.click("[aria-label=Settings]")
         b.once("dialog", lambda d: d.accept())
-        b.click("text=Log out")
+        b.click("[data-action=logout]")
         b.click("text=I have an account")
         b.fill("#f-login [name=username]", ub)
         b.fill("#f-login [name=password]", PW)

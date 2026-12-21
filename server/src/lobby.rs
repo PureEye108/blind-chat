@@ -72,6 +72,55 @@ pub struct Conn {
     /// Drawn avatar code ("p:fox" or "c:213042"); never an image.
     #[serde(default)]
     pub avatar: String,
+    // ---- Group chats ----
+    /// Group code this connection belongs to (or is knocking on).
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Random member id inside the group; the only thing other members learn.
+    #[serde(default)]
+    pub gmember: Option<String>,
+    /// Knocked, waiting for the host to let them in.
+    #[serde(default)]
+    pub gpending: bool,
+    /// The host lets people in. Passes to the next member if the host leaves.
+    #[serde(default)]
+    pub ghost: bool,
+    /// Name shown to the host when knocking.
+    #[serde(default)]
+    pub gname: String,
+    // ---- Who's online ----
+    /// Listener chose to appear in the online list (their username is shown).
+    #[serde(default)]
+    pub visible: bool,
+    /// This call was made by username from the online list (both learn usernames).
+    #[serde(default)]
+    pub via_user: bool,
+}
+
+/// Most people in one group. Everyone connects to everyone, so this stays small.
+pub const MAX_GROUP: usize = 8;
+const GROUP_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+fn rand_token(n: usize) -> String {
+    let mut b = vec![0u8; n];
+    getrandom::getrandom(&mut b).expect("random");
+    b.iter().map(|x| GROUP_ALPHABET[*x as usize % GROUP_ALPHABET.len()] as char).collect()
+}
+
+fn valid_group_code(s: &str) -> bool {
+    s.len() == 10 && s.bytes().all(|b| GROUP_ALPHABET.contains(&b))
+}
+
+fn clean_gname(v: Option<&Value>) -> String {
+    let s: String = v
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(*c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .take(24)
+        .collect();
+    let s = s.trim().to_string();
+    if s.is_empty() { random_alias() } else { s }
 }
 
 /// Accepts only the short avatar codes the app draws itself.
@@ -157,12 +206,99 @@ impl Lobby {
         let _ = ws.serialize_attachment(c);
     }
 
+    /// Everyone in a group (including people still knocking).
+    fn group_conns(&self, room: &str) -> Vec<(WebSocket, Conn)> {
+        self.state
+            .get_websockets()
+            .into_iter()
+            .filter_map(|w| Lobby::conn(&w).map(|c| (w, c)))
+            .filter(|(_, c)| c.group.as_deref() == Some(room))
+            .collect()
+    }
+
+    /// Takes `me` out of its group and tells the others. Hands over the host role.
+    fn leave_group(&self, me: &mut Conn) {
+        let (Some(room), Some(mid)) = (me.group.take(), me.gmember.take()) else {
+            me.gpending = false;
+            me.ghost = false;
+            return;
+        };
+        let was_host = me.ghost;
+        let was_pending = me.gpending;
+        me.ghost = false;
+        me.gpending = false;
+        let mut others: Vec<(WebSocket, Conn)> = self.group_conns(&room).into_iter().filter(|(_, c)| c.id != me.id).collect();
+        others.sort_by_key(|(_, c)| c.since);
+        if was_pending {
+            for (w, c) in &others {
+                if c.ghost {
+                    send(w, json!({"t":"g-knock-gone","mid":mid}));
+                }
+            }
+            return;
+        }
+        for (w, c) in &others {
+            if !c.gpending {
+                send(w, json!({"t":"g-left","mid":mid}));
+            }
+        }
+        if was_host {
+            if let Some((w, mut c)) = others.iter().find(|(_, c)| !c.gpending).cloned() {
+                c.ghost = true;
+                Lobby::save(&w, &c);
+                send(&w, json!({"t":"g-host"}));
+                // People still knocking ask the new host.
+                for (pw, p) in &others {
+                    if p.gpending {
+                        send(&w, json!({"t":"g-knock","mid":p.gmember,"name":p.gname}));
+                        let _ = pw;
+                    }
+                }
+            } else {
+                // Nobody left: send knockers away.
+                for (pw, mut p) in others {
+                    p.group = None;
+                    p.gmember = None;
+                    p.gpending = false;
+                    Lobby::save(&pw, &p);
+                    send(&pw, json!({"t":"g-result","r":"unavailable"}));
+                }
+            }
+        }
+    }
+
     fn by_id(&self, id: &str) -> Option<WebSocket> {
         self.state.get_websockets_with_tag(id).into_iter().next()
     }
 
     fn keys(&self) -> Result<Keys> {
         Ok(Keys::from_secret(&self.env.secret("SERVER_SECRET")?.to_string()))
+    }
+
+    fn is_visible(&self, user: &str) -> bool {
+        self.state.get_websockets().iter().filter_map(Lobby::conn).any(|c| c.user == user && c.visible && c.state == "listening")
+    }
+
+    /// Everyone this person blocked or was blocked by.
+    async fn block_set(&self, user: &str) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        let Ok(db) = self.env.d1("DB") else { return out };
+        if let Ok(q) = db.prepare("SELECT blocker, blocked FROM blocks WHERE blocker=?1 OR blocked=?1").bind(&[user.into()]) {
+            if let Ok(r) = q.all().await {
+                if let Ok(rows) = r.results::<Value>() {
+                    for row in rows {
+                        for k in ["blocker", "blocked"] {
+                            if let Some(u) = row.get(k).and_then(|v| v.as_str()) {
+                                if u != user {
+                                    out.insert(u.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     async fn blocked(&self, a: &str, b: &str) -> bool {
@@ -214,10 +350,17 @@ impl Lobby {
         let t_a = keys.seal_ticket(&Ticket { me: a.user.clone(), partner: b.user.clone(), mode: mode.into(), exp });
         let t_b = keys.seal_ticket(&Ticket { me: b.user.clone(), partner: a.user.clone(), mode: mode.into(), exp });
         // In direct mode both already know each other's Chat ID; elsewhere nobody learns it.
-        let (id_a, id_b) = if mode == "direct" { (json!(a.chat_id), json!(b.chat_id)) } else { (Value::Null, Value::Null) };
-        send(ws_a, json!({"t":"matched","initiator":true,"peer_pub":b.pubkey,"ticket":t_a,"near":near,"peer_gender":b.gender,"peer_chat_id":id_b,
+        // Picked from "Who's online": both chose to show their username, and the Chat IDs stay private.
+        let by_user = mode == "direct" && (a.via_user || b.via_user);
+        let (id_a, id_b) = if mode == "direct" && !by_user { (json!(a.chat_id), json!(b.chat_id)) } else { (Value::Null, Value::Null) };
+        let (u_a, u_b) = if by_user { (json!(a.user), json!(b.user)) } else { (Value::Null, Value::Null) };
+        a.via_user = false;
+        b.via_user = false;
+        Lobby::save(ws_a, a);
+        Lobby::save(ws_b, b);
+        send(ws_a, json!({"t":"matched","initiator":true,"peer_pub":b.pubkey,"ticket":t_a,"near":near,"peer_gender":b.gender,"peer_chat_id":id_b,"peer_user":u_b,
             "peer_alias":b.alias,"peer_langs":b.langs,"peer_translate":b.translate,"peer_avatar":b.avatar}));
-        send(ws_b, json!({"t":"matched","initiator":false,"peer_pub":a.pubkey,"ticket":t_b,"near":near,"peer_gender":a.gender,"peer_chat_id":id_a,
+        send(ws_b, json!({"t":"matched","initiator":false,"peer_pub":a.pubkey,"ticket":t_b,"near":near,"peer_gender":a.gender,"peer_chat_id":id_a,"peer_user":u_a,
             "peer_alias":a.alias,"peer_langs":a.langs,"peer_translate":a.translate,"peer_avatar":a.avatar}));
         Ok(())
     }
@@ -332,6 +475,33 @@ impl DurableObject for Lobby {
             let people: Vec<Value> = list.iter().take(20).map(|c| json!({"alias": c.alias, "langs": c.langs, "translate": c.translate, "avatar": c.avatar})).collect();
             return Response::from_json(&json!({"waiting": total, "people": people}));
         }
+        // Who's online: usernames of people who chose to be listed. Only for people listed themselves.
+        if req.path().ends_with("/online") {
+            let me = req.headers().get("X-Blind-User")?.unwrap_or_default();
+            if me.is_empty() || !self.is_visible(&me) {
+                return Response::from_json(&json!({"visible": false, "people": []}));
+            }
+            let blocks = self.block_set(&me).await;
+            let mut seen = std::collections::HashSet::new();
+            let mut people: Vec<Conn> = self
+                .state
+                .get_websockets()
+                .iter()
+                .filter_map(Lobby::conn)
+                .filter(|c| c.visible && c.state == "listening" && c.user != me && !blocks.contains(&c.user))
+                .filter(|c| seen.insert(c.user.clone()))
+                .collect();
+            // Random order, as asked: nobody is always at the top.
+            let mut rnd = vec![0u8; people.len() * 4];
+            getrandom::getrandom(&mut rnd).ok();
+            let total = people.len();
+            for i in (1..total).rev() {
+                let r = u32::from_le_bytes([rnd[i * 4], rnd[i * 4 + 1], rnd[i * 4 + 2], rnd[i * 4 + 3]]) as usize % (i + 1);
+                people.swap(i, r);
+            }
+            let list: Vec<Value> = people.iter().take(60).map(|c| json!({"user": c.user, "langs": c.langs, "avatar": c.avatar})).collect();
+            return Response::from_json(&json!({"visible": true, "online": total, "people": list}));
+        }
         // Only the Worker can reach this object; it has already checked the session.
         let user = req.headers().get("X-Blind-User")?.unwrap_or_default();
         let mode = req.headers().get("X-Blind-Mode")?.unwrap_or_default();
@@ -371,6 +541,117 @@ impl DurableObject for Lobby {
         let t = msg.get("t").and_then(|v| v.as_str()).unwrap_or("");
 
         match t {
+            // ---- Group chats: the server only introduces members and passes sealed bytes ----
+            "g-create" => {
+                if mode != "direct" {
+                    return Ok(());
+                }
+                self.leave_group(&mut me);
+                me.group = Some(rand_token(10));
+                me.gmember = Some(rand_token(8));
+                me.ghost = true;
+                me.gpending = false;
+                me.gname = clean_gname(msg.get("name"));
+                me.since = now_secs();
+                Lobby::save(&ws, &me);
+                send(&ws, json!({"t":"g-created","room":me.group,"me":me.gmember}));
+            }
+            "g-join" => {
+                if mode != "direct" {
+                    return Ok(());
+                }
+                let room: String = msg.get("room").and_then(|v| v.as_str()).unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
+                let now = now_secs();
+                me.calls.retain(|t| now - *t < 600);
+                if me.calls.len() >= MAX_CALLS {
+                    send(&ws, json!({"t":"g-result","r":"too_many"}));
+                    return Ok(());
+                }
+                me.calls.push(now);
+                self.leave_group(&mut me);
+                if !valid_group_code(&room) {
+                    Lobby::save(&ws, &me);
+                    send(&ws, json!({"t":"g-result","r":"unavailable"}));
+                    return Ok(());
+                }
+                let members = self.group_conns(&room);
+                let Some((hws, _host)) = members.iter().find(|(_, c)| c.ghost && !c.gpending).cloned() else {
+                    Lobby::save(&ws, &me);
+                    send(&ws, json!({"t":"g-result","r":"unavailable"}));
+                    return Ok(());
+                };
+                // Nobody joins a group with someone they blocked, or who blocked them.
+                let mut blocked_any = false;
+                for (_, c) in members.iter().filter(|(_, c)| !c.gpending) {
+                    if c.user == me.user || self.blocked(&me.user, &c.user).await {
+                        blocked_any = true;
+                        break;
+                    }
+                }
+                if blocked_any {
+                    Lobby::save(&ws, &me);
+                    send(&ws, json!({"t":"g-result","r":"unavailable"}));
+                    return Ok(());
+                }
+                if members.iter().filter(|(_, c)| !c.gpending).count() >= MAX_GROUP {
+                    Lobby::save(&ws, &me);
+                    send(&ws, json!({"t":"g-result","r":"full"}));
+                    return Ok(());
+                }
+                me.group = Some(room);
+                me.gmember = Some(rand_token(8));
+                me.gpending = true;
+                me.ghost = false;
+                me.gname = clean_gname(msg.get("name"));
+                me.since = now;
+                Lobby::save(&ws, &me);
+                send(&hws, json!({"t":"g-knock","mid":me.gmember,"name":me.gname}));
+                send(&ws, json!({"t":"g-waiting"}));
+            }
+            "g-admit" => {
+                let (Some(room), true) = (me.group.clone(), me.ghost) else { return Ok(()) };
+                let mid = msg.get("mid").and_then(|v| v.as_str()).unwrap_or("");
+                let ok = msg.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let members = self.group_conns(&room);
+                let Some((jws, mut j)) = members.iter().find(|(_, c)| c.gpending && c.gmember.as_deref() == Some(mid)).cloned() else { return Ok(()) };
+                let inside: Vec<&(WebSocket, Conn)> = members.iter().filter(|(_, c)| !c.gpending).collect();
+                if !ok || inside.len() >= MAX_GROUP {
+                    j.group = None;
+                    j.gmember = None;
+                    j.gpending = false;
+                    Lobby::save(&jws, &j);
+                    send(&jws, json!({"t":"g-result","r": if ok { "full" } else { "declined" }}));
+                    return Ok(());
+                }
+                j.gpending = false;
+                Lobby::save(&jws, &j);
+                let list: Vec<Value> = inside.iter().map(|(_, c)| json!({"mid": c.gmember})).collect();
+                send(&jws, json!({"t":"g-joined","me":j.gmember,"room":room,"members":list}));
+                for (w, _) in inside {
+                    send(w, json!({"t":"g-member","mid":j.gmember}));
+                }
+            }
+            "g-signal" | "g-relay" => {
+                let (Some(room), Some(from), false) = (me.group.clone(), me.gmember.clone(), me.gpending) else { return Ok(()) };
+                let to = msg.get("to").and_then(|v| v.as_str()).unwrap_or("");
+                let Some(data) = msg.get("data") else { return Ok(()) };
+                if t == "g-relay" {
+                    let mut used = self.relay_used.borrow_mut();
+                    let n = used.entry(me.id.clone()).or_insert(0);
+                    *n += text.len();
+                    if *n > RELAY_BUDGET {
+                        send(&ws, json!({"t":"error","msg":"relay limit"}));
+                        return Ok(());
+                    }
+                }
+                if let Some((w, _)) = self.group_conns(&room).into_iter().find(|(_, c)| !c.gpending && c.gmember.as_deref() == Some(to) && c.id != me.id) {
+                    send(&w, json!({"t": t, "from": from, "data": data}));
+                }
+            }
+            "g-leave" => {
+                self.leave_group(&mut me);
+                Lobby::save(&ws, &me);
+            }
             "find" => {
                 if me.state == "paired" {
                     self.unpair(&mut me, true);
@@ -422,9 +703,23 @@ impl DurableObject for Lobby {
                 if mode != "direct" {
                     return Ok(());
                 }
-                if !me.allow {
+                me.visible = msg.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
+                me.langs = clean_langs(msg.get("langs"));
+                me.avatar = clean_avatar(msg.get("avatar"));
+                if !me.allow && !me.visible {
                     send(&ws, json!({"t":"listen_off"}));
                     return Ok(());
+                }
+                // One visible listener per person (a newer tab replaces an older one in the list).
+                if me.visible {
+                    for w in self.state.get_websockets() {
+                        if let Some(mut c) = Lobby::conn(&w) {
+                            if c.user == me.user && c.id != me.id && c.visible {
+                                c.visible = false;
+                                Lobby::save(&w, &c);
+                            }
+                        }
+                    }
                 }
                 self.drop_call(&mut me);
                 if me.state == "paired" {
@@ -432,19 +727,26 @@ impl DurableObject for Lobby {
                 }
                 me.state = "listening".into();
                 Lobby::save(&ws, &me);
-                send(&ws, json!({"t":"listening","chat_id":me.chat_id}));
+                send(&ws, json!({"t":"listening","chat_id":me.chat_id,"visible":me.visible}));
             }
             "call" => {
                 if mode != "direct" {
                     return Ok(());
                 }
                 let target = msg.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_uppercase();
+                let target_user = msg.get("user").and_then(|v| v.as_str()).map(|u| u.trim().to_ascii_lowercase());
                 let pubkey = msg.get("pub").and_then(|v| v.as_str()).unwrap_or("");
-                if !crate::valid_chat_id(&target) || pubkey.len() != 44 {
+                if let Some(tu) = &target_user {
+                    if *tu == me.user {
+                        send(&ws, json!({"t":"call_result","r":"self"}));
+                        return Ok(());
+                    }
+                }
+                if (target_user.is_none() && !crate::valid_chat_id(&target)) || pubkey.len() != 44 {
                     send(&ws, json!({"t":"call_result","r":"invalid"}));
                     return Ok(());
                 }
-                if target == me.chat_id {
+                if target_user.is_none() && target == me.chat_id {
                     send(&ws, json!({"t":"call_result","r":"self"}));
                     return Ok(());
                 }
@@ -470,7 +772,20 @@ impl DurableObject for Lobby {
                     .get_websockets()
                     .into_iter()
                     .filter_map(|w| Lobby::conn(&w).map(|c| (w, c)))
-                    .find(|(_, c)| c.chat_id == target && c.state == "listening" && c.allow && c.user != me.user);
+                    .find(|(_, c)| {
+                        c.state == "listening" && c.user != me.user && match &target_user {
+                            // By username: only people who are in the online list.
+                            Some(tu) => c.user == *tu && c.visible,
+                            None => c.chat_id == target && c.allow,
+                        }
+                    });
+                // Calling from the online list needs you to be in it too.
+                if target_user.is_some() && !self.is_visible(&me.user) {
+                    me.state = "idle".into();
+                    Lobby::save(&ws, &me);
+                    send(&ws, json!({"t":"call_result","r":"not_visible"}));
+                    return Ok(());
+                }
                 let Some((tws, mut t)) = found else {
                     me.state = "idle".into();
                     Lobby::save(&ws, &me);
@@ -490,11 +805,16 @@ impl DurableObject for Lobby {
                     return Ok(());
                 }
                 me.state = "calling".into();
+                me.via_user = target_user.is_some();
                 me.target = Some(t.id.clone());
                 t.ringing = Some(me.id.clone());
                 Lobby::save(&ws, &me);
                 Lobby::save(&tws, &t);
-                send(&tws, json!({"t":"incoming","from":me.chat_id}));
+                if me.via_user {
+                    send(&tws, json!({"t":"incoming","from":me.chat_id,"user":me.user}));
+                } else {
+                    send(&tws, json!({"t":"incoming","from":me.chat_id}));
+                }
                 send(&ws, json!({"t":"ringing"}));
             }
             "accept" => {
@@ -581,6 +901,7 @@ impl DurableObject for Lobby {
             self.relay_used.borrow_mut().remove(&c.id);
         }
         if let Some(mut me) = Lobby::conn(&ws) {
+            self.leave_group(&mut me);
             let notify = !me.p2p;
             self.drop_call(&mut me);
             self.unpair(&mut me, notify);
@@ -592,6 +913,7 @@ impl DurableObject for Lobby {
 
     async fn websocket_error(&self, ws: WebSocket, _error: Error) -> Result<()> {
         if let Some(mut me) = Lobby::conn(&ws) {
+            self.leave_group(&mut me);
             let notify = !me.p2p;
             self.drop_call(&mut me);
             self.unpair(&mut me, notify);

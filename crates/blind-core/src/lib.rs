@@ -184,6 +184,116 @@ pub fn identity_fingerprint(public_b64: &str) -> String {
     d[..8].chunks(2).map(|c| format!("{:02X}{:02X}", c[0], c[1])).collect::<Vec<_>>().join(" ")
 }
 
+
+// ---------------------------------------------------------------------------
+// Offline messages ("mailbox"): sealed to the recipient's long-term mailbox key,
+// signed by the sender's identity key. The server stores only the sealed bytes.
+// ---------------------------------------------------------------------------
+
+/// The mailbox secret comes from the vault key (itself from the password), so every
+/// device the person logs in on can open their offline messages.
+fn mailbox_secret(vault: &[u8; 32]) -> StaticSecret {
+    let hk = Hkdf::<Sha256>::new(None, vault);
+    let mut s = [0u8; 32];
+    hk.expand(b"blindchat/v1/mailbox", &mut s).expect("hkdf");
+    let sec = StaticSecret::from(s);
+    s.zeroize();
+    sec
+}
+
+/// Public mailbox key (base64) that others seal offline messages to.
+pub fn mailbox_public(vault: &[u8; 32]) -> String {
+    B64.encode(PublicKey::from(&mailbox_secret(vault)).as_bytes())
+}
+
+fn mail_key(shared: &[u8; 32], eph: &[u8; 32], to: &[u8; 32]) -> [u8; 32] {
+    let mut info = Vec::with_capacity(96);
+    info.extend_from_slice(b"blindchat/v1/mail/");
+    info.extend_from_slice(eph);
+    info.extend_from_slice(to);
+    let mut k = [0u8; 32];
+    Hkdf::<Sha256>::new(None, shared).expand(&info, &mut k).expect("hkdf");
+    k
+}
+
+/// Seals text to a mailbox public key. Output: base64(eph_pub || nonce || ciphertext+tag).
+/// The text is padded to a multiple of 256 bytes so lengths say little.
+pub fn mail_seal(to_public_b64: &str, plaintext: &str) -> Result<String, Error> {
+    if plaintext.len() > 8 * 1024 {
+        return Err(Error::TooLong);
+    }
+    let to = b64_32(to_public_b64)?;
+    let eph = StaticSecret::random_from_rng(OsRng);
+    let eph_pub = PublicKey::from(&eph);
+    let shared = eph.diffie_hellman(&PublicKey::from(to));
+    if !shared.was_contributory() {
+        return Err(Error::BadKey);
+    }
+    let mut key = mail_key(shared.as_bytes(), eph_pub.as_bytes(), &to);
+    let mut body = plaintext.as_bytes().to_vec();
+    body.push(0x80);
+    while body.len() % PAD_BLOCK != 0 {
+        body.push(0);
+    }
+    let mut n = [0u8; 12];
+    rand_core::RngCore::fill_bytes(&mut OsRng, &mut n);
+    let ct = ChaCha20Poly1305::new(Key::from_slice(&key))
+        .encrypt(Nonce::from_slice(&n), Payload { msg: &body, aad: b"blindchat/v1/mail" })
+        .map_err(|_| Error::BadKey)?;
+    key.zeroize();
+    let mut out = eph_pub.as_bytes().to_vec();
+    out.extend_from_slice(&n);
+    out.extend_from_slice(&ct);
+    Ok(B64.encode(out))
+}
+
+/// Opens a sealed offline message with the vault key.
+pub fn mail_open(vault: &[u8; 32], sealed_b64: &str) -> Result<String, Error> {
+    let raw = B64.decode(sealed_b64).map_err(|_| Error::Decrypt)?;
+    if raw.len() < 32 + 12 + 16 {
+        return Err(Error::Decrypt);
+    }
+    let sec = mailbox_secret(vault);
+    let me = PublicKey::from(&sec);
+    let eph: [u8; 32] = raw[..32].try_into().unwrap();
+    let shared = sec.diffie_hellman(&PublicKey::from(eph));
+    let mut key = mail_key(shared.as_bytes(), &eph, me.as_bytes());
+    let pt = ChaCha20Poly1305::new(Key::from_slice(&key))
+        .decrypt(Nonce::from_slice(&raw[32..44]), Payload { msg: &raw[44..], aad: b"blindchat/v1/mail" })
+        .map_err(|_| Error::Decrypt);
+    key.zeroize();
+    let mut pt = pt?;
+    while pt.last() == Some(&0) {
+        pt.pop();
+    }
+    if pt.pop() != Some(0x80) {
+        return Err(Error::Decrypt);
+    }
+    String::from_utf8(pt).map_err(|_| Error::Decrypt)
+}
+
+fn note_message(text: &str) -> Vec<u8> {
+    let mut m = LABEL.to_vec();
+    m.extend_from_slice(b"/note/");
+    m.extend_from_slice(text.as_bytes());
+    m
+}
+
+/// Signs a short note (for offline messages) with the identity key.
+pub fn identity_sign_note(secret_b64: &str, text: &str) -> Result<String, Error> {
+    let mut seed = b64_32(secret_b64)?;
+    let key = SigningKey::from_bytes(&seed);
+    seed.zeroize();
+    Ok(B64.encode(key.sign(&note_message(text)).to_bytes()))
+}
+
+pub fn identity_verify_note(public_b64: &str, text: &str, signature_b64: &str) -> bool {
+    let Ok(pk) = b64_32(public_b64) else { return false };
+    let Ok(pk) = VerifyingKey::from_bytes(&pk) else { return false };
+    let Some(sig) = B64.decode(signature_b64).ok().and_then(|v| <[u8; 64]>::try_from(v).ok()) else { return false };
+    pk.verify_strict(&note_message(text), &Signature::from_bytes(&sig)).is_ok()
+}
+
 /// Encrypts the contact list (or any small private note) with the vault key.
 /// Output: base64(nonce || ciphertext+tag). The server only ever sees this.
 pub fn seal_vault(key: &[u8; 32], plaintext: &str) -> String {
@@ -507,6 +617,24 @@ pub fn coarse_area(lat: f64, lon: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mailbox_roundtrip() {
+        let vault = [7u8; 32];
+        let pubk = mailbox_public(&vault);
+        let sealed = mail_seal(&pubk, "hello offline").unwrap();
+        assert_eq!(mail_open(&vault, &sealed).unwrap(), "hello offline");
+        assert!(mail_open(&[8u8; 32], &sealed).is_err());
+        let mut raw = B64.decode(&sealed).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 1;
+        assert!(mail_open(&vault, &B64.encode(raw)).is_err());
+        let sk = B64.encode([3u8; 32]);
+        let pk = identity_public(&sk).unwrap();
+        let sig = identity_sign_note(&sk, "abc").unwrap();
+        assert!(identity_verify_note(&pk, "abc", &sig));
+        assert!(!identity_verify_note(&pk, "abd", &sig));
+    }
 
     #[test]
     fn usernames() {

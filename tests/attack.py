@@ -95,6 +95,35 @@ post("/api/register", {"username": u2, "publicKey": pub(k2), "birthYear": 1990, 
 codes = [login(Ed25519PrivateKey.generate(), u2)[1].status_code for _ in range(16)]
 check("password guessing is throttled", 429 in codes and codes[0] == 401, str(codes))
 
+
+# ---- offline messages and Who's online ----
+def new_user():
+    kk = Ed25519PrivateKey.generate(); uu = uname()
+    rr = post("/api/register", {"username": uu, "publicKey": pub(kk), "birthYear": 1990, "agree": True})
+    return uu, rr.json()["token"]
+ux, tx = new_user(); uy, ty = new_user()
+fake_pub = base64.b64encode(bytes(range(32))).decode()
+check("mailbox can be turned on", post("/api/mailbox", {"on": True, "days": 99, "daily": 999, "pub": fake_pub}, ty).json().get("days") == 15)
+check("mailbox limits capped at 15 days / 100 a day", get("/api/me", ty).json()["mailbox"] == {"on": True, "days": 15, "daily": 100})
+check("mailbox needs a real key", post("/api/mailbox", {"on": True, "days": 3, "daily": 3, "pub": "x';--"}, ty).status_code == 400)
+blob = base64.b64encode(b"\x00" * 300).decode()
+check("oversized offline message refused", post("/api/mail", {"to": uy, "blob": "A" * 7000}, tx).status_code == 400)
+check("non-base64 offline message refused", post("/api/mail", {"to": uy, "blob": "<script>" * 20}, tx).status_code == 400)
+check("can't message yourself", post("/api/mail", {"to": ux, "blob": blob}, tx).status_code == 404)
+check("odd recipient handled safely", post("/api/mail", {"to": "x' OR 1=1 --", "blob": blob}, tx).status_code == 404)
+r = post("/api/mail", {"to": uy, "blob": blob}, tx); check("offline message stored", r.status_code == 200, r.text)
+check("others can't read someone's inbox", get("/api/inbox", tx).json()["messages"] == [])
+mid = get("/api/inbox", ty).json()["messages"][0]["id"]
+post("/api/mail/ack", {"ids": [mid]}, tx)
+check("others can't delete someone's messages", len(get("/api/inbox", ty).json()["messages"]) == 1)
+check("bad ids refused", post("/api/mail/ack", {"ids": ["1) OR (1=1"]}, ty).status_code == 400)
+post("/api/block", {"ticket": "x"}, ty)
+post("/api/mailbox", {"on": False}, ty)
+check("turning mailbox off deletes waiting messages", get("/api/inbox", ty).json()["messages"] == [])
+check("not accepting: same answer as unknown", post("/api/mail", {"to": uy, "blob": blob}, tx).status_code == 404 and get("/api/mail/key?to=nobody_zz9", tx).status_code == 404)
+o = get("/api/online", tx).json()
+check("online list hidden unless you're in it", o.get("visible") is False and o.get("people") == [])
+
 # security headers
 r = requests.get(BASE + "/", timeout=20)
 csp = r.headers.get("Content-Security-Policy", "")

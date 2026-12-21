@@ -18,6 +18,7 @@
 mod auth;
 mod lobby;
 
+mod mail;
 use auth::Keys;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -106,11 +107,11 @@ fn keys(env: &Env) -> Result<Keys> {
     Ok(Keys::from_secret(&env.secret("SERVER_SECRET")?.to_string()))
 }
 
-fn json_resp(v: Value, status: u16) -> Result<Response> {
+pub(crate) fn json_resp(v: Value, status: u16) -> Result<Response> {
     Ok(Response::from_json(&v)?.with_status(status))
 }
 
-fn err(msg: &str, status: u16) -> Result<Response> {
+pub(crate) fn err(msg: &str, status: u16) -> Result<Response> {
     json_resp(json!({ "error": msg }), status)
 }
 
@@ -226,7 +227,9 @@ fn action_limit(path: &str) -> Option<(&'static str, u32, u64)> {
         "/api/vault" => ("vault", 240, 3600),
         "/api/delete" => ("delete", 6, 3600),
         "/api/ice" => ("ice", 120, 3600),
-        "/api/around" => ("around", 600, 3600),
+        "/api/mail" => ("mail", 300, 86_400),
+        "/api/mail/key" => ("mailkey", 300, 3600),
+        "/api/mailbox" => ("mailbox", 30, 3600),
         _ => return None,
     })
 }
@@ -518,6 +521,7 @@ async fn delete_account(mut req: Request, env: &Env, me: &str) -> Result<Respons
     db.prepare("DELETE FROM users WHERE username = ?1").bind(&[me.into()])?.run().await?;
     db.prepare("DELETE FROM blocks WHERE blocker = ?1").bind(&[me.into()])?.run().await?;
     db.prepare("DELETE FROM vaults WHERE username = ?1").bind(&[me.into()])?.run().await?;
+    db.prepare("DELETE FROM mail WHERE to_user = ?1 OR from_user = ?1").bind(&[me.into()])?.run().await?;
     json_resp(json!({ "ok": true }), 200)
 }
 
@@ -615,7 +619,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let path = req.path();
     let method = req.method();
 
-    if path == "/ws/talk" || path == "/ws/date" || path == "/ws/direct" {
+    // Date mode was retired; only Talk and the private line (with groups) remain.
+    if path == "/ws/talk" || path == "/ws/direct" {
         return websocket(req, &env, &path[4..]).await; // WebSocket responses pass through untouched
     }
     if method == Method::Options && path.starts_with("/api/") {
@@ -649,7 +654,10 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 (Method::Get, "/api/me") => match load_profile(&env, &me).await? {
                     None => err("Please log in again", 401),
                     Some(p) if p.banned => err("This account has been banned", 403),
-                    Some(p) => json_resp(json!({ "username": me, "chatId": p.chat_id, "allowIdRequests": p.allow_id_requests }), 200),
+                    Some(p) => {
+                        let mb = mail::my_settings(&env, &me).await?;
+                        json_resp(json!({ "username": me, "chatId": p.chat_id, "allowIdRequests": p.allow_id_requests, "mailbox": mb }), 200)
+                    }
                 },
                 (Method::Post, "/api/chat-id/rotate") => {
                     let id = assign_chat_id(&env, &me).await?;
@@ -662,6 +670,19 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 (Method::Post, "/api/block") => block(req, &env, &me).await,
                 (Method::Post, "/api/delete") => delete_account(req, &env, &me).await,
                 (Method::Get, "/api/ice") => ice(&env).await,
+                (Method::Post, "/api/mailbox") => mail::settings(req, &env, &me).await,
+                (Method::Get, "/api/mail/key") => mail::key(req, &env, &me).await,
+                (Method::Post, "/api/mail") => mail::send(req, &env, &me).await,
+                (Method::Get, "/api/inbox") => mail::inbox(&env, &me).await,
+                (Method::Post, "/api/mail/ack") => mail::ack(req, &env, &me).await,
+                (Method::Get, "/api/online") => {
+                    let stub = env.durable_object("LOBBY")?.id_from_name("direct")?.get_stub()?;
+                    let mut fwd = Request::new("https://lobby/online", Method::Get)?;
+                    fwd.headers_mut()?.set("X-Blind-User", &me)?;
+                    let mut r = stub.fetch_with_request(fwd).await?;
+                    let v: Value = r.json().await?;
+                    json_resp(v, 200)
+                }
                 (Method::Get, "/api/around") => {
                     let url = req.url()?;
                     let mode = url.query_pairs().find(|(k, _)| k == "mode").map(|(_, v)| v.to_string()).unwrap_or_default();
@@ -686,6 +707,13 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         }
     };
     with_security(resp, origin.as_deref())
+}
+
+#[event(scheduled)]
+async fn scheduled(_ev: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    if let Err(e) = mail::sweep(&env).await {
+        console_error!("sweep: {e}");
+    }
 }
 
 #[cfg(test)]

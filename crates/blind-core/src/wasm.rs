@@ -179,3 +179,28 @@ pub fn seal_vault(key_b64: &str, plaintext: &str) -> Result<String, JsValue> {
 pub fn open_vault(key_b64: &str, sealed: &str) -> Result<String, JsValue> {
     crate::open_vault(&vault_key_from(key_b64)?, sealed).map_err(js_err)
 }
+
+#[wasm_bindgen(js_name = mailboxPublic)]
+pub fn mailbox_public(vault_b64: &str) -> Result<String, JsValue> {
+    Ok(crate::mailbox_public(&vault_key_from(vault_b64)?))
+}
+
+#[wasm_bindgen(js_name = mailSeal)]
+pub fn mail_seal(to_public: &str, plaintext: &str) -> Result<String, JsValue> {
+    crate::mail_seal(to_public, plaintext).map_err(js_err)
+}
+
+#[wasm_bindgen(js_name = mailOpen)]
+pub fn mail_open(vault_b64: &str, sealed: &str) -> Result<String, JsValue> {
+    crate::mail_open(&vault_key_from(vault_b64)?, sealed).map_err(js_err)
+}
+
+#[wasm_bindgen(js_name = identitySignNote)]
+pub fn identity_sign_note(secret: &str, text: &str) -> Result<String, JsValue> {
+    crate::identity_sign_note(secret, text).map_err(js_err)
+}
+
+#[wasm_bindgen(js_name = identityVerifyNote)]
+pub fn identity_verify_note(public: &str, text: &str, signature: &str) -> bool {
+    crate::identity_verify_note(public, text, signature)
+}
