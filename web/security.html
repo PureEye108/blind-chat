@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Security &amp; Cryptography · Blind Chat</title>
+<meta name="description" content="How Blind Chat protects conversations: Rust/WASM client-side encryption, X25519, ChaCha20-Poly1305, Argon2id, WebRTC P2P, safety codes, and honest limitations.">
+<link rel="stylesheet" href="/pages.css"><link rel="icon" href="/icon.svg">
+<link rel="canonical" href="https://blindchat.org/security">
+</head>
+<body><main>
+<a class="top" href="/"><img src="/icon-192.png" alt="">Blind Chat</a>
+<h1>Security &amp; Cryptography</h1>
+<p class="muted">Plain-language overview of how keys work, what our server sees, and our honest limitations.</p>
+
+<h2>1. How encryption works</h2>
+<ul>
+  <li><b>Client-side crypto core:</b> Written in Rust and compiled to WebAssembly so encryption and key derivation run on your device.</li>
+  <li><b>Passwords never leave your device:</b> Keys are derived locally with <code>Argon2id</code>. Our server stores your username and public key to verify logins—never your password.</li>
+  <li><b>Fresh per-chat keys:</b> Every 1-to-1 chat negotiates fresh <code>X25519</code> keys and encrypts messages with <code>ChaCha20-Poly1305</code>. Group chats (up to 8 people) encrypt pairwise between every pair of participants.</li>
+  <li><b>Direct peer-to-peer delivery:</b> Messages, photos, videos, and files go directly over WebRTC data channels when possible. If a direct connection fails, traffic falls back through a Cloudflare Durable Object relay that only sees ciphertext.</li>
+  <li><b>24-digit safety code:</b> Compare the code with the other person to confirm you are talking to the same key. Blind Chat warns you if their security key changes.</li>
+  <li><b>Optional offline messages:</b> Disabled by default. When enabled, incoming messages are locked to your public key, kept 1–15 days (up to 100/day), and deleted from the server once fetched.</li>
+</ul>
+
+<h2>2. User safety &amp; moderation</h2>
+<ul>
+  <li><b>18+ only:</b> Birth year is checked once at sign-up to confirm adulthood and then discarded. See <a href="/child-safety">Child safety</a>.</li>
+  <li><b>Consent-based media:</b> Photos, videos, and files are sent only when both people accept. Incoming photos stay blurred until tapped.</li>
+  <li><b>One-tap report &amp; block:</b> Available inside chats; reports include the two usernames, reason, optional note, and timestamp.</li>
+  <li><b>Hide my IP option:</b> Routes media/chat traffic through the relay rather than establishing a direct peer IP connection.</li>
+</ul>
+
+<h2>3. Honest limitations &amp; audit status</h2>
+<ul>
+  <li><b>No independent third-party audit yet:</b> Blind Chat is an open-source student cybersecurity project. Please review the source code yourself before relying on it for high-risk situations.</li>
+  <li><b>Network metadata:</b> Like any website, Cloudflare processes your IP address to deliver the site and prevent abuse. Blind Chat does not claim to be "100% untraceable."</li>
+  <li><b>Account metadata:</b> We store your username, public key, Chat ID, join date, ban status, reports/blocks, and optional encrypted contact list. Read the full <a href="/privacy">Privacy Policy</a>.</li>
+  <li><b>No password reset:</b> Because we do not collect email or phone numbers and never see your password, lost passwords cannot be recovered.</li>
+</ul>
+
+<h2>Found a vulnerability?</h2>
+<p>Inspect the code at <a href="https://github.com/PureEye108/blind-chat">github.com/PureEye108/blind-chat</a> and report security issues responsibly to <a href="mailto:hung108phung@gmail.com">hung108phung@gmail.com</a>.</p>
+
+<nav class="links">
+  <a href="/">Open Blind Chat</a>
+  <a href="/about">About</a>
+  <a href="/pricing">Pricing</a>
+  <a href="/security">Security</a>
+  <a href="/compare">Compare</a>
+  <a href="/enterprise">Enterprise</a>
+  <a href="/api">API</a>
+  <a href="/privacy">Privacy</a>
+  <a href="/terms">Terms</a>
+  <a href="/child-safety">Child safety</a>
+</nav>
+</main></body></html>

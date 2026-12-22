@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>API &amp; Developer Info · Blind Chat</title>
+<meta name="description" content="Blind Chat does not expose a public REST API for chat content because messages are end-to-end encrypted. Explore the open-source Rust/WASM core on GitHub.">
+<link rel="stylesheet" href="/pages.css"><link rel="icon" href="/icon.svg">
+<link rel="canonical" href="https://blindchat.org/api">
+</head>
+<body><main>
+<a class="top" href="/"><img src="/icon-192.png" alt="">Blind Chat</a>
+<h1>API &amp; Developer Information</h1>
+<p class="muted">No public hosted messaging API—open-source client and server code instead.</p>
+
+<p>Blind Chat does not offer a public REST API for reading or sending user messages because conversations are end-to-end encrypted on the client device and live chats are not stored on our server.</p>
+
+<h2>Explore the source code</h2>
+<ul>
+  <li><b>Repository:</b> <a href="https://github.com/PureEye108/blind-chat">github.com/PureEye108/blind-chat</a></li>
+  <li><b>Crypto core:</b> Rust compiled to WebAssembly (<code>crates/blind-core</code>) using <code>X25519</code>, <code>ChaCha20-Poly1305</code>, and <code>Argon2id</code>.</li>
+  <li><b>Signaling &amp; relay server:</b> Cloudflare Workers + Durable Objects + D1 (<code>server/</code>) handling auth public keys, matching, and ciphertext-only fallback relay.</li>
+  <li><b>Desktop releases:</b> <a href="https://github.com/PureEye108/blind-chat/releases/latest">Windows, Mac, and Linux installers</a>.</li>
+</ul>
+
+<h2>Need a private API or integration?</h2>
+<p>For custom self-hosted builds with your own backend hooks or internal tooling, email <a href="mailto:hung108phung@gmail.com">hung108phung@gmail.com</a>.</p>
+
+<nav class="links">
+  <a href="/">Open Blind Chat</a>
+  <a href="/about">About</a>
+  <a href="/pricing">Pricing</a>
+  <a href="/security">Security</a>
+  <a href="/compare">Compare</a>
+  <a href="/enterprise">Enterprise</a>
+  <a href="/api">API</a>
+  <a href="/privacy">Privacy</a>
+  <a href="/terms">Terms</a>
+  <a href="/child-safety">Child safety</a>
+</nav>
+</main></body></html>
