@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How it works · Blind Chat</title><meta name="description" content="How Blind Chat keeps your messages private: keys made on your device, end-to-end encryption, nothing stored, and the honest limits.">
+<link rel="canonical" href="https://blindchat.org/how-it-works"><meta property="og:type" content="website"><meta property="og:site_name" content="Blind Chat">
+<meta property="og:title" content="How it works · Blind Chat"><meta property="og:description" content="How Blind Chat keeps your messages private: keys made on your device, end-to-end encryption, nothing stored, and the honest limits."><meta property="og:url" content="https://blindchat.org/how-it-works">
+<meta property="og:image" content="https://blindchat.org/og.png"><meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/pages.css"><link rel="icon" href="/icon.svg"></head>
+<body><header class="site"><a class="top" href="/"><img src="/icon-192.png" alt="">Blind Chat</a><nav class="menu"><a href="/how-it-works" aria-current=page>How it works</a><a href="/safety">Safety</a><a href="/compare">Compare</a><a href="/pricing">Pricing</a><a href="/faq">FAQ</a><a href="/about">About</a></nav></header>
+<main>
+<h1>How it works</h1><p class="muted">Last updated 22 December 2026</p>
+
+<p class="lead">Your messages are locked on your device with a key only you and the other person have. Our server never gets the key, so it can't read them, and it doesn't save them.</p>
+<h2>In plain words</h2>
+<ol class="steps">
+<li><b>You sign up with a nickname and a password.</b> Your password never leaves your device. It's turned into a key on your device, and the server only keeps a public key that can check your login but can't reveal your password.</li>
+<li><b>Each chat gets brand-new keys.</b> When a chat starts, both devices make one-time keys and agree on a shared secret that never travels over the internet.</li>
+<li><b>Every message is locked before it leaves.</b> Only the other person's device can unlock it. If anyone changes a message on the way, it's rejected.</li>
+<li><b>Messages go straight to the other person</b> when the network allows. Otherwise, or if you turn on "Hide my IP", they pass through our relay still locked.</li>
+<li><b>When the chat ends, the keys are wiped.</b> Nothing is saved on our side. On your device, chats stay readable until you close them or log out.</li>
+</ol>
+<h2>Check who you're talking to</h2>
+<p>Every chat shows a 24-digit safety code. If both of you see the same code, nobody is secretly in the middle. The app also remembers each private contact's security key and warns you if it ever changes.</p>
+<h2>Groups</h2>
+<p>Groups have up to 8 people. Everyone connects to everyone else, and every pair has its own encryption keys. Our server only sees a random member number for each person.</p>
+<h2>Offline messages</h2>
+<p>Off unless you turn them on. A message to you is locked on the sender's device with your public key, kept by our server for at most the number of days you chose (1–15), and deleted as soon as your device fetches it.</p>
+<h2>Technical details</h2>
+<table><tr><th>Part</th><th>What is used</th></tr>
+<tr><td>Password to key</td><td>Argon2id (32 MiB, 3 passes), on the device</td></tr>
+<tr><td>Login</td><td>Signature over a one-time server challenge</td></tr>
+<tr><td>Key agreement</td><td>X25519 one-time keys per chat, HKDF-SHA256</td></tr>
+<tr><td>Message encryption</td><td>ChaCha20-Poly1305, with counters against replay; frames padded to 256 bytes</td></tr>
+<tr><td>Identity check</td><td>Ed25519 security key per account; 24-digit safety code</td></tr>
+<tr><td>Transport</td><td>WebRTC device to device, or a relay that only passes sealed messages</td></tr>
+<tr><td>Code</td><td>Rust compiled to WebAssembly; source on <a href="https://github.com/PureEye108/blind-chat">GitHub</a></td></tr></table>
+<h2>What the server can still see</h2>
+<p>Like any internet service, our provider Cloudflare sees your internet address to deliver the site. Our server knows your username, when you're connected, and which accounts are in a chat while it's being set up. It never sees message text, photos or files. Details are in the <a href="/privacy">privacy policy</a>.</p>
+<h2>Honest limits</h2>
+<ul><li><b>No independent audit yet.</b> The design and code have been tested by us, including automated attack tests, but no outside security firm has reviewed them. We'll publish the report here if that happens.</li>
+<li>The other person can always take a screenshot. Share feelings, not your name, address or bank details.</li>
+<li>The first time you chat with someone, only the safety code can prove nobody is in the middle.</li>
+<li>Like every web app, the website trusts the server that delivers its code. The desktop and Android apps reduce this.</li>
+<li>Anyone with your unlocked device can read the chats still open on it. Log out on shared devices.</li></ul>
+<p>Found a problem? Email <a href="mailto:hung108phung@gmail.com?subject=Security">hung108phung@gmail.com</a> with "Security" in the subject.</p>
+
+<p class="cta"><a class="btn" href="/">Open Blind Chat</a> <span class="muted">Free · no phone or email · adults 18+</span></p>
+<nav class="links"><a href="/">Open Blind Chat</a><a href="/how-it-works">How it works</a><a href="/safety">Safety</a><a href="/compare">Compare</a><a href="/pricing">Pricing</a><a href="/faq">FAQ</a><a href="/about">About</a><a href="/teams">For teams</a><a href="/developers">Developers</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/child-safety">Child safety</a><a href="/delete-account">Delete account</a></nav>
+</main></body></html>

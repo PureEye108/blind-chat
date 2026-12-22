@@ -88,6 +88,20 @@ pub struct Conn {
     /// Name shown to the host when knocking.
     #[serde(default)]
     pub gname: String,
+    // ---- Group settings (kept by the host, handed on with the host role) ----
+    /// The group's title (shown in search if public).
+    #[serde(default)]
+    pub gtitle: String,
+    /// Public groups can be found by search; private ones only by code.
+    #[serde(default)]
+    pub gpublic: bool,
+    /// How people get in: "approve" (host lets each in), "auto" (anyone with the code
+    /// or from search), "password" (anyone who knows the group password).
+    #[serde(default)]
+    pub gjoin: String,
+    /// SHA-256 of the group password (with the room code), only for "password".
+    #[serde(default)]
+    pub gpass: String,
     // ---- Who's online ----
     /// Listener chose to appear in the online list (their username is shown).
     #[serde(default)]
@@ -109,6 +123,58 @@ fn rand_token(n: usize) -> String {
 
 fn valid_group_code(s: &str) -> bool {
     s.len() == 10 && s.bytes().all(|b| GROUP_ALPHABET.contains(&b))
+}
+
+fn clean_text(v: Option<&Value>, max: usize) -> String {
+    let s: String = v
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(*c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .take(max)
+        .collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn pass_hash(room: &str, pw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(format!("blindchat/v1/gpass/{room}/{pw}").as_bytes());
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Reads group settings sent by the host. Returns (title, public, join, password hash) or an error code.
+fn read_gsettings(msg: &Value, room: &str, old_pass: &str) -> std::result::Result<(String, bool, String, String), &'static str> {
+    let title = clean_text(msg.get("title"), 40);
+    let public = msg.get("public").and_then(|v| v.as_bool()).unwrap_or(false);
+    let join = match msg.get("join").and_then(|v| v.as_str()).unwrap_or("approve") {
+        "auto" => "auto",
+        "password" => "password",
+        _ => "approve",
+    }
+    .to_string();
+    if public && title.chars().count() < 3 {
+        return Err("title");
+    }
+    let pw = msg.get("pass").and_then(|v| v.as_str()).unwrap_or("");
+    let hash = if join == "password" {
+        if pw.is_empty() {
+            if old_pass.is_empty() {
+                return Err("password");
+            }
+            old_pass.to_string()
+        } else if pw.chars().count() > 64 {
+            return Err("password");
+        } else {
+            pass_hash(room, pw)
+        }
+    } else {
+        String::new()
+    };
+    Ok((title, public, join, hash))
+}
+
+fn group_info(c: &Conn) -> Value {
+    json!({"t":"g-info","title":c.gtitle,"public":c.gpublic,"join": if c.gjoin.is_empty() { "approve" } else { c.gjoin.as_str() }})
 }
 
 fn clean_gname(v: Option<&Value>) -> String {
@@ -245,6 +311,10 @@ impl Lobby {
         if was_host {
             if let Some((w, mut c)) = others.iter().find(|(_, c)| !c.gpending).cloned() {
                 c.ghost = true;
+                c.gtitle = me.gtitle.clone();
+                c.gpublic = me.gpublic;
+                c.gjoin = me.gjoin.clone();
+                c.gpass = me.gpass.clone();
                 Lobby::save(&w, &c);
                 send(&w, json!({"t":"g-host"}));
                 // People still knocking ask the new host.
@@ -264,6 +334,19 @@ impl Lobby {
                     send(&pw, json!({"t":"g-result","r":"unavailable"}));
                 }
             }
+        }
+    }
+
+    /// Lets a knocking person in: they get the member list, the others are told.
+    fn admit(&self, room: &str, jws: &WebSocket, mut j: Conn, host: &Conn) {
+        let inside: Vec<(WebSocket, Conn)> = self.group_conns(room).into_iter().filter(|(_, c)| !c.gpending && c.id != j.id).collect();
+        j.gpending = false;
+        Lobby::save(jws, &j);
+        let list: Vec<Value> = inside.iter().map(|(_, c)| json!({"mid": c.gmember})).collect();
+        send(jws, json!({"t":"g-joined","me":j.gmember,"room":room,"members":list}));
+        send(jws, group_info(host));
+        for (w, _) in &inside {
+            send(w, json!({"t":"g-member","mid":j.gmember}));
         }
     }
 
@@ -475,6 +558,44 @@ impl DurableObject for Lobby {
             let people: Vec<Value> = list.iter().take(20).map(|c| json!({"alias": c.alias, "langs": c.langs, "translate": c.translate, "avatar": c.avatar})).collect();
             return Response::from_json(&json!({"waiting": total, "people": people}));
         }
+        // Public groups, found by title. Private groups never show up here.
+        if req.path().ends_with("/groups") {
+            let me = req.headers().get("X-Blind-User")?.unwrap_or_default();
+            let url = req.url()?;
+            let q: String = url.query_pairs().find(|(k, _)| k == "q").map(|(_, v)| v.to_lowercase()).unwrap_or_default().chars().take(40).collect();
+            let q = q.trim().to_string();
+            let blocks = self.block_set(&me).await;
+            let conns: Vec<Conn> = self.state.get_websockets().iter().filter_map(Lobby::conn).filter(|c| c.group.is_some() && !c.gpending).collect();
+            let mut out: Vec<Value> = Vec::new();
+            for h in conns.iter().filter(|c| c.ghost && c.gpublic) {
+                let room = h.group.as_deref().unwrap_or("");
+                if !q.is_empty() && !h.gtitle.to_lowercase().contains(&q) {
+                    continue;
+                }
+                let members: Vec<&Conn> = conns.iter().filter(|c| c.group.as_deref() == Some(room)).collect();
+                if members.len() >= MAX_GROUP || members.iter().any(|c| c.user == me || blocks.contains(&c.user)) {
+                    continue;
+                }
+                let mut langs: Vec<String> = Vec::new();
+                for c in &members {
+                    for l in &c.langs {
+                        if !langs.contains(l) && langs.len() < 4 {
+                            langs.push(l.clone());
+                        }
+                    }
+                }
+                out.push(json!({"room": room, "title": h.gtitle, "count": members.len(), "max": MAX_GROUP,
+                    "join": if h.gjoin.is_empty() { "approve" } else { h.gjoin.as_str() }, "langs": langs}));
+            }
+            let mut rnd = vec![0u8; out.len() * 4];
+            getrandom::getrandom(&mut rnd).ok();
+            for i in (1..out.len()).rev() {
+                let r = u32::from_le_bytes([rnd[i * 4], rnd[i * 4 + 1], rnd[i * 4 + 2], rnd[i * 4 + 3]]) as usize % (i + 1);
+                out.swap(i, r);
+            }
+            out.truncate(40);
+            return Response::from_json(&json!({"groups": out}));
+        }
         // Who's online: usernames of people who chose to be listed. Only for people listed themselves.
         if req.path().ends_with("/online") {
             let me = req.headers().get("X-Blind-User")?.unwrap_or_default();
@@ -547,14 +668,29 @@ impl DurableObject for Lobby {
                     return Ok(());
                 }
                 self.leave_group(&mut me);
-                me.group = Some(rand_token(10));
+                let room = rand_token(10);
+                let (title, public, join, pass) = match read_gsettings(&msg, &room, "") {
+                    Ok(v) => v,
+                    Err(e) => {
+                        Lobby::save(&ws, &me);
+                        send(&ws, json!({"t":"g-result","r": format!("bad_{e}")}));
+                        return Ok(());
+                    }
+                };
+                me.group = Some(room);
                 me.gmember = Some(rand_token(8));
                 me.ghost = true;
                 me.gpending = false;
                 me.gname = clean_gname(msg.get("name"));
+                me.langs = clean_langs(msg.get("langs"));
+                me.gtitle = title;
+                me.gpublic = public;
+                me.gjoin = join;
+                me.gpass = pass;
                 me.since = now_secs();
                 Lobby::save(&ws, &me);
                 send(&ws, json!({"t":"g-created","room":me.group,"me":me.gmember}));
+                send(&ws, group_info(&me));
             }
             "g-join" => {
                 if mode != "direct" {
@@ -598,15 +734,39 @@ impl DurableObject for Lobby {
                     send(&ws, json!({"t":"g-result","r":"full"}));
                     return Ok(());
                 }
-                me.group = Some(room);
+                let join = if _host.gjoin.is_empty() { "approve".to_string() } else { _host.gjoin.clone() };
+                if join == "password" {
+                    let pw = msg.get("pass").and_then(|v| v.as_str()).unwrap_or("");
+                    if pw.is_empty() {
+                        Lobby::save(&ws, &me);
+                        send(&ws, json!({"t":"g-result","r":"need_password","title":_host.gtitle}));
+                        return Ok(());
+                    }
+                    // Constant-time compare of the two hashes.
+                    let a = pass_hash(&room, pw);
+                    let same = a.len() == _host.gpass.len() && a.bytes().zip(_host.gpass.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0;
+                    if !same {
+                        Lobby::save(&ws, &me);
+                        send(&ws, json!({"t":"g-result","r":"wrong_password"}));
+                        return Ok(());
+                    }
+                }
+                me.group = Some(room.clone());
                 me.gmember = Some(rand_token(8));
                 me.gpending = true;
                 me.ghost = false;
                 me.gname = clean_gname(msg.get("name"));
+                me.langs = clean_langs(msg.get("langs"));
                 me.since = now;
                 Lobby::save(&ws, &me);
-                send(&hws, json!({"t":"g-knock","mid":me.gmember,"name":me.gname}));
-                send(&ws, json!({"t":"g-waiting"}));
+                if join == "approve" {
+                    send(&hws, json!({"t":"g-knock","mid":me.gmember,"name":me.gname}));
+                    send(&ws, json!({"t":"g-waiting","title":_host.gtitle}));
+                } else {
+                    // Open group, or the right password: straight in.
+                    self.admit(&room, &ws, me.clone(), &_host);
+                    send(&hws, json!({"t":"g-auto-joined","name":me.gname}));
+                }
             }
             "g-admit" => {
                 let (Some(room), true) = (me.group.clone(), me.ghost) else { return Ok(()) };
@@ -623,12 +783,25 @@ impl DurableObject for Lobby {
                     send(&jws, json!({"t":"g-result","r": if ok { "full" } else { "declined" }}));
                     return Ok(());
                 }
-                j.gpending = false;
-                Lobby::save(&jws, &j);
-                let list: Vec<Value> = inside.iter().map(|(_, c)| json!({"mid": c.gmember})).collect();
-                send(&jws, json!({"t":"g-joined","me":j.gmember,"room":room,"members":list}));
-                for (w, _) in inside {
-                    send(w, json!({"t":"g-member","mid":j.gmember}));
+                self.admit(&room, &jws, j, &me);
+            }
+            "g-settings" => {
+                let (Some(room), true) = (me.group.clone(), me.ghost) else { return Ok(()) };
+                match read_gsettings(&msg, &room, &me.gpass) {
+                    Ok((title, public, join, pass)) => {
+                        me.gtitle = title;
+                        me.gpublic = public;
+                        me.gjoin = join;
+                        me.gpass = pass;
+                        Lobby::save(&ws, &me);
+                        for (w, c) in self.group_conns(&room) {
+                            if !c.gpending {
+                                send(&w, group_info(&me));
+                            }
+                        }
+                        send(&ws, json!({"t":"g-settings-ok"}));
+                    }
+                    Err(e) => send(&ws, json!({"t":"g-settings-bad","r":e})),
                 }
             }
             "g-signal" | "g-relay" => {

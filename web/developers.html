@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Developers · Blind Chat</title><meta name="description" content="Blind Chat&#x27;s source code, architecture and how to report security issues. There is no public API.">
+<link rel="canonical" href="https://blindchat.org/developers"><meta property="og:type" content="website"><meta property="og:site_name" content="Blind Chat">
+<meta property="og:title" content="Developers · Blind Chat"><meta property="og:description" content="Blind Chat&#x27;s source code, architecture and how to report security issues. There is no public API."><meta property="og:url" content="https://blindchat.org/developers">
+<meta property="og:image" content="https://blindchat.org/og.png"><meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/pages.css"><link rel="icon" href="/icon.svg"></head>
+<body><header class="site"><a class="top" href="/"><img src="/icon-192.png" alt="">Blind Chat</a><nav class="menu"><a href="/how-it-works">How it works</a><a href="/safety">Safety</a><a href="/compare">Compare</a><a href="/pricing">Pricing</a><a href="/faq">FAQ</a><a href="/about">About</a></nav></header>
+<main>
+<h1>Developers</h1><p class="muted">Last updated 22 December 2026</p>
+
+<p class="lead">Blind Chat has no public API. Its full source code is public, so you can read it, check it and learn from it.</p>
+<h2>Source code</h2><p><a href="https://github.com/PureEye108/blind-chat">github.com/PureEye108/blind-chat</a></p>
+<h2>How it's built</h2>
+<ul><li>Encryption core in Rust, compiled to WebAssembly for the browser</li>
+<li>Server: a Cloudflare Worker in Rust, Durable Objects to connect people, and a D1 database for accounts</li>
+<li>Chats: WebRTC device to device, or a relay that only passes sealed messages</li></ul>
+<p>The crypto details are on <a href="/how-it-works">How it works</a>.</p>
+<h2>Security reports</h2><p>Email <a href="mailto:hung108phung@gmail.com?subject=Security">hung108phung@gmail.com</a> with "Security" in the subject. Please don't post details publicly before we've had a chance to fix them.</p>
+
+<p class="cta"><a class="btn" href="/">Open Blind Chat</a> <span class="muted">Free · no phone or email · adults 18+</span></p>
+<nav class="links"><a href="/">Open Blind Chat</a><a href="/how-it-works">How it works</a><a href="/safety">Safety</a><a href="/compare">Compare</a><a href="/pricing">Pricing</a><a href="/faq">FAQ</a><a href="/about">About</a><a href="/teams">For teams</a><a href="/developers">Developers</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/child-safety">Child safety</a><a href="/delete-account">Delete account</a></nav>
+</main></body></html>

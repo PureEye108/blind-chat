@@ -457,3 +457,31 @@ select.ui-lang { width: 100%; max-width: 320px; padding: 10px 12px; border-radiu
 .mailbox-opts input { width: 5.5em; display: inline-block; min-height: 40px; padding: 6px 10px; margin: 0 4px; }
 .sheet .field { display: grid; gap: 6px; font-size: 14px; color: var(--muted); }
 .btn.small { padding: 8px 12px; font-size: 14px; min-height: 0; }
+
+/* ---------- group search and settings ---------- */
+.group-results { display: grid; gap: 8px; margin-top: 10px; }
+.group-results[hidden] { display: none; }
+.group-hit { appearance: none; border: 0; cursor: pointer; text-align: start; display: grid; gap: 2px; padding: 10px 12px; border-radius: 12px;
+  background: rgba(255,255,255,.03); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font: inherit; }
+.group-hit:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+.gopts { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+.gopts legend { padding: 0; margin-bottom: 4px; }
+.gopts label { display: flex; gap: 8px; align-items: flex-start; color: var(--text); font-size: 14px; }
+.gopts input { margin-top: 3px; accent-color: var(--accent); }
+.sheet [hidden] { display: none !important; }
+
+/* ---------- Home: two tabs, Private (1 to 1) and Groups ---------- */
+.home-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 5px; border-radius: 14px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); position: sticky; top: 0; z-index: 5; }
+.home-tabs button { appearance: none; border: 0; cursor: pointer; padding: 11px 8px; border-radius: 10px; background: transparent; color: var(--muted); font: 600 15px var(--sans); position: relative; }
+.home-tabs button .muted { font-weight: 400; font-size: 12px; margin-left: 4px; }
+.home-tabs button[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
+.home-tabs button[aria-selected="true"] .muted { color: inherit; opacity: .75; }
+.tab-dot { position: absolute; top: 7px; right: 10px; width: 8px; height: 8px; border-radius: 50%; background: #ff5a5a; }
+.tab-dot[hidden] { display: none; }
+.home[data-tab="private"] > .group-card,
+.home[data-tab="private"] > .ingroup-card { display: none !important; }
+.home[data-tab="group"] > :not(.hello-row):not(.home-tabs):not(.group-card):not(.ingroup-card) { display: none !important; }
+.gopts label { justify-content: flex-start; text-align: start; width: 100%; }
+.gopts input[type="radio"] { width: 18px; height: 18px; min-height: 0; flex: none; padding: 0; margin: 2px 0 0; }
+.gopts label > :not(input) { flex: 1; }
+#group-search-input { font-family: var(--sans); text-transform: none; letter-spacing: normal; text-align: start; }

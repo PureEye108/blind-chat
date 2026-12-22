@@ -96,6 +96,7 @@ function show(name, { push = true } = {}) {
     $("#opt-translate").checked = translateOn();
     $("#opt-hide-ip").checked = hideIpOn();
     $("#opt-allow-id").checked = store.get("allowId", true) !== false;
+    $("#opt-auto-known").checked = autoKnownOn();
     renderMailboxSettings();
   }
 }
@@ -221,8 +222,27 @@ function signOut(showWelcome = true) {
 // ---------------------------------------------------------------------------
 // Home, location, profile
 // ---------------------------------------------------------------------------
+function setHomeTab(tab) {
+  tab = tab === "group" ? "group" : "private";
+  store.set("homeTab", tab);
+  $(".home").dataset.tab = tab;
+  for (const b of $$("[data-home-tab]")) b.setAttribute("aria-selected", String(b.dataset.homeTab === tab));
+  renderHomeDots();
+}
+// A red dot on the other tab when something there needs you.
+function renderHomeDots() {
+  const tab = $(".home").dataset.tab || "private";
+  const privateNews = CHATS.some((c) => c.opened && c.unread) || inboxList().length > 0;
+  $("[data-tab-dot=private]").hidden = tab === "private" || !privateNews;
+  $("[data-tab-dot=group]").hidden = tab === "group" || !(G && G.unseen);
+  const ig = $("[data-ingroup]");
+  ig.hidden = !G;
+  if (G) $("[data-ingroup-title]").textContent = G.title || tr("Group {0}", fmtGroup(G.code));
+}
+for (const b of $$("[data-home-tab]")) b.addEventListener("click", () => setHomeTab(b.dataset.homeTab));
 function renderHome() {
   $("[data-username]").textContent = "@" + (store.get("user") || "");
+  setHomeTab(store.get("homeTab", "private"));
   renderHomeOnline();
   renderTalked();
   renderInbox();
@@ -304,7 +324,7 @@ function use(s) { if (!s || !CHATS.includes(s)) return false; S = s; return true
 const liveChats = () => CHATS.filter((c) => !c.ended);
 function searchStatus(text) { if (S === A) $("[data-search-status]").textContent = text; }
 
-async function startSearch(mode, { target = null, user = null, ws: givenWs = null, chat: givenChat = null, peerId = null, pick = null } = {}) {
+async function startSearch(mode, { target = null, user = null, ws: givenWs = null, chat: givenChat = null, peerId = null, pick = null, background = false } = {}) {
   if (mode === "date") {
     const p = store.get("profile");
     if (!p?.gender || !p?.seek?.length || !p?.age) {
@@ -323,6 +343,10 @@ async function startSearch(mode, { target = null, user = null, ws: givenWs = nul
   S = newSession({
     mode, chat, name: peerId || (user ? "@" + user : null) || target || alias(), target, targetUser: user, pick,
   });
+  // In the background: the chat opens as a new tab without taking the screen.
+  if (background) {
+    renderChatTabs();
+  } else {
   A = S;
   $("#s-search").classList.toggle("date-mode", mode === "date");
   $("#s-search .vault-lock use").setAttribute("href", mode === "date" ? "#i-heart" : "#i-lock");
@@ -330,6 +354,7 @@ async function startSearch(mode, { target = null, user = null, ws: givenWs = nul
     mode === "date" ? "Looking for a match…" : mode === "direct" ? (user ? tr("Calling {0}…", "@" + user) : target ? tr("Calling {0}…", target) : "Opening a private line…") : pick ? `Connecting you with ${pick}…` : "Looking for someone…";
   $("[data-search-status]").textContent = "Connecting";
   show("search", { push: current !== "search" && current !== "chat" });
+  }
 
   let ws = givenWs;
   if (!ws) {
@@ -772,6 +797,7 @@ function renderChatTabs() {
       box.append(b);
     }
   }
+  renderHomeDots();
   const n = CHATS.filter((c) => c.opened && c.unread).length;
   const badge = $("[data-chats-unread]");
   if (badge) { badge.hidden = !n; badge.textContent = String(n); }
@@ -944,7 +970,10 @@ const actions = {
   "chats-home"() { show("home", { push: false }); },
   next() { const mode = S?.mode || "talk"; if (S && !S.ended) endChat("me"); if (mode === "bot") openBot(); else startSearch(mode); },
   bot() { openBot(); },
-  "group-new"() { startGroup("new"); },
+  "group-new"() { openGroupSheet("new"); },
+  "group-home"() { setHomeTab("group"); show("home", { push: false }); },
+  "group-back"() { if (G) { G.unseen = 0; show("group", { push: false }); renderHomeDots(); } },
+  "group-settings"() { if (G?.host) openGroupSheet("edit"); },
   "group-leave"() {
     if (G && G.count > 0 && !confirm("Leave the group? The conversation will be gone for good.")) return;
     leaveGroup();
@@ -1452,6 +1481,7 @@ async function refreshMe() {
   }
 }
 
+$("#opt-auto-known").addEventListener("change", (e) => { store.set("autoKnown", e.target.checked); });
 $("#opt-allow-id").addEventListener("change", async (e) => {
   const on = e.target.checked;
   try {
@@ -1548,7 +1578,12 @@ function showIncoming(from, user) {
     if (left <= 0) declineIncoming();
   }, 1000);
   try { navigator.vibrate?.([120, 80, 120]); } catch {}
+  // Someone you've chatted with before: straight in, no need to accept.
+  if (autoKnownOn() && (L.fromUser ? talkedList().some((t) => t.user === L.fromUser) : !!known) && !G && liveChats().length < MAX_LIVE_CHATS) {
+    acceptIncoming({ background: current === "chat" || current === "search" || current === "group" });
+  }
 }
+function autoKnownOn() { return store.get("autoKnown", true) !== false; }
 function hideIncoming() {
   clearInterval(incomingTimer);
   $("[data-incoming]").hidden = true;
@@ -1557,7 +1592,7 @@ function declineIncoming() {
   hideIncoming();
   if (L?.ws.readyState === 1) L.ws.send(JSON.stringify({ t: "decline" }));
 }
-function acceptIncoming() {
+function acceptIncoming({ background = false } = {}) {
   if (!L || L.ws.readyState !== 1) { hideIncoming(); return toast("The request expired"); }
   if (liveChats().length >= MAX_LIVE_CHATS) { declineIncoming(); return toast(tr("You have {0} chats open. Close one first.", MAX_LIVE_CHATS)); }
   if (G && !confirm("Accept? This takes you out of the group chat.")) return;
@@ -1567,7 +1602,7 @@ function acceptIncoming() {
   L = null; // this socket now carries the chat
   clearInterval(me.ping);
   const chat = new Chat();
-  startSearch("direct", { ws: me.ws, chat, peerId: me.fromUser ? "@" + me.fromUser : me.from });
+  startSearch("direct", { ws: me.ws, chat, peerId: me.fromUser ? "@" + me.fromUser : me.from, background });
   me.ws.send(JSON.stringify({ t: "accept", pub: chat.myPublic(), langs: myLangs(), translate: translateOn(), avatar: myAvatar() }));
   setTimeout(startListener, 300); // keep taking requests
 }
@@ -1705,15 +1740,24 @@ function renderMailboxSettings() {
   f.daily.value = mailbox.daily;
   $("[data-mailbox-opts]").hidden = !mailbox.on;
 }
-async function saveMailbox(on, days, daily) {
+// Saves go one at a time, and only the newest answer updates the screen, so a slow
+// earlier save can't put back a value the person has just changed.
+let mailboxSeq = 0, mailboxChain = Promise.resolve();
+function saveMailbox(on, days, daily) {
   const k = store.get("vaultKey");
-  if (on && !k) { toast("Log out and in again to turn this on"); return false; }
-  try {
-    const r = await api("/api/mailbox", { on, days, daily, pub: on ? mailboxPublic(k) : "" });
-    mailbox = { on: r.on, days: r.days, daily: r.daily };
-    renderMailboxSettings();
-    return true;
-  } catch (e) { toast(e.message); return false; }
+  if (on && !k) { toast("Log out and in again to turn this on"); return Promise.resolve(false); }
+  const seq = ++mailboxSeq;
+  const run = mailboxChain.then(async () => {
+    try {
+      const r = await api("/api/mailbox", { on, days, daily, pub: on ? mailboxPublic(k) : "" });
+      if (seq !== mailboxSeq) return false;
+      mailbox = { on: r.on, days: r.days, daily: r.daily };
+      renderMailboxSettings();
+      return true;
+    } catch (e) { toast(e.message); return false; }
+  });
+  mailboxChain = run.catch(() => {});
+  return run;
 }
 $("#f-mailbox").addEventListener("submit", (e) => e.preventDefault());
 $("#f-mailbox").addEventListener("change", async (e) => {
@@ -2498,24 +2542,112 @@ async function botPump(s, o) {
 const GROUP_MAX = 8;
 const GROUP_RE = /^[2-9A-HJKMNP-Z]{10}$/;
 const fmtGroup = (c) => (c ? c.slice(0, 5) + "-" + c.slice(5) : "·····-·····");
-function startGroup(kind, code = null) {
+// The sheet for starting a group, joining one, or (host) changing its settings.
+let gSheetMode = null, gSheetCode = null;
+function openGroupSheet(mode, { code = null, title = "", needPass = false } = {}) {
+  const f = $("#f-group");
+  f.reset();
+  formError(f, "");
+  gSheetMode = mode;
+  gSheetCode = code;
+  const show = (k, on) => { $(`[data-gf="${k}"]`).hidden = !on; };
+  f.name.value = store.get("gname") || alias();
+  if (mode === "edit" && G) {
+    f.title.value = G.title || "";
+    f.vis.value = G.public ? "public" : "private";
+    f.join.value = G.join || "approve";
+  }
+  show("name", mode !== "edit");
+  show("title", mode !== "join");
+  show("vis", mode !== "join");
+  show("join", mode !== "join");
+  $("[data-gsheet-title]").textContent = mode === "new" ? "Start a group" : mode === "edit" ? "Group settings" : title ? tr("Join \"{0}\"", title) : "Join a group";
+  $("[data-gsheet-go]").textContent = mode === "new" ? "Start" : mode === "edit" ? "Save" : "Join";
+  $("[data-gsheet-note]").textContent = mode === "join"
+    ? (needPass ? "This group needs a password. Ask the host for it." : "")
+    : "Public groups show their name and size in search. Messages stay end-to-end encrypted either way.";
+  gSheetPass(needPass);
+  $("[data-gsheet]").hidden = false;
+  (mode === "edit" ? f.title : f.name).focus();
+}
+function gSheetPass(force) {
+  const f = $("#f-group");
+  const on = force || (gSheetMode !== "join" && f.join.value === "password");
+  $('[data-gf="pass"]').hidden = !on;
+  f.pass.placeholder = gSheetMode === "edit" && G?.join === "password" ? "Leave empty to keep the current password" : "";
+}
+$("#f-group").addEventListener("change", (e) => { if (e.target.name === "join") gSheetPass(false); });
+$("[data-gsheet]").addEventListener("click", (e) => { if (e.target === e.currentTarget || e.target.closest("[data-gsheet-close]")) e.currentTarget.hidden = true; });
+$("#f-group").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const f = e.currentTarget;
+  formError(f, "");
+  const opts = {
+    name: cleanName(f.name.value).slice(0, 24) || alias(),
+    title: cleanName(f.title.value).slice(0, 40),
+    public: f.vis.value === "public",
+    join: f.join.value || "approve",
+    pass: f.pass.value,
+  };
+  if (gSheetMode !== "join") {
+    if (opts.public && opts.title.length < 3) return formError(f, "A public group needs a name (at least 3 letters) so people can find it");
+    if (opts.title && (checkText(opts.title) || chatProblem(opts.title))) return formError(f, checkText(opts.title) || chatProblem(opts.title));
+    if (opts.join === "password" && !opts.pass && !(gSheetMode === "edit" && G?.join === "password")) return formError(f, "Choose a group password");
+    if (opts.join === "auto" && opts.public && !confirm("Open and public: anyone can find this group and join without asking. Continue?")) return;
+  } else if (!$('[data-gf="pass"]').hidden && !opts.pass) return formError(f, "Enter the group password");
+  store.set("gname", opts.name);
+  $("[data-gsheet]").hidden = true;
+  if (gSheetMode === "edit") { if (G) gsend(G, { t: "g-settings", title: opts.title, public: opts.public, join: opts.join, pass: opts.pass }); return; }
+  startGroup(gSheetMode, gSheetCode, opts);
+});
+
+// Search public groups.
+$("[data-group-search]").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = e.currentTarget.q.value.trim();
+  const box = $("[data-group-results]");
+  box.hidden = false;
+  box.replaceChildren();
+  const wait = document.createElement("div"); wait.className = "around-empty"; wait.textContent = "Searching…"; box.append(wait);
+  let r;
+  try { r = await api("/api/groups?q=" + encodeURIComponent(q)); } catch (err) { wait.textContent = err.message; return; }
+  box.replaceChildren();
+  const list = (r.groups || []).filter((g) => GROUP_RE.test(g.room));
+  if (!list.length) {
+    const p = document.createElement("div"); p.className = "around-empty";
+    p.textContent = q ? "No public group matches that. Try another word, or start one." : "No public groups right now. Start one!";
+    box.append(p);
+    return;
+  }
+  for (const g of list) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "group-hit";
+    const t = document.createElement("b"); t.setAttribute("data-notr", ""); t.textContent = cleanName(g.title).slice(0, 40);
+    const how = { auto: "Open", password: "Password", approve: "Ask to join" }[g.join] || "Ask to join";
+    const meta = document.createElement("span"); meta.className = "muted small";
+    meta.textContent = `${tr("{0}/{1} people", g.count, g.max || GROUP_MAX)} · ${tr(how)}${g.langs?.length ? " · " + g.langs.map((l) => String(l).toUpperCase()).join(" ") : ""}`;
+    b.append(t, meta);
+    b.addEventListener("click", () => openGroupSheet("join", { code: g.room, title: g.title, needPass: g.join === "password" }));
+    box.append(b);
+  }
+});
+
+function startGroup(kind, code = null, opts = {}) {
   if (!store.get("token")) return;
-  const name = prompt("Name to show in this group (not your username):", store.get("gname") || alias());
-  if (name === null) return;
-  const nm = cleanName(name).slice(0, 24) || alias();
-  store.set("gname", nm);
-  if (S && !S.ended && S.transport && !confirm("Start the group? This ends your current chat.")) return;
-  endChat("me", { silent: true });
+  const nm = opts.name || store.get("gname") || alias();
   leaveGroup();
   let ws;
   try { ws = new WebSocket(`${WS_BASE}/ws/direct`, ["blindchat", store.get("token")]); } catch { return toast("Couldn't connect"); }
-  const g = { ws, kind, code, me: null, host: kind === "new", name: nm, peers: new Map(), count: 0, ended: false, knocks: new Map(),
+  const g = { ws, kind, code, me: null, host: kind === "new", name: nm, peers: new Map(), count: 0, ended: false, knocks: new Map(), opts,
+    title: opts.title || "", public: !!opts.public, join: opts.join || "approve",
     ping: setInterval(() => ws.readyState === 1 && ws.send("ping"), 25000) };
   G = g;
   show("group", { push: false });
   $("[data-glog]").replaceChildren();
   $("[data-group-code]").textContent = fmtGroup(code);
   $("[data-ginput]").value = "";
+  gInfo(g);
   gStatus();
   gsys(kind === "new" ? "Creating your group…" : "Knocking on the group…");
   ws.onmessage = (ev) => { if (G !== g) return; let m; try { m = JSON.parse(ev.data); } catch { return; } onGroupServer(g, m); };
@@ -2525,17 +2657,32 @@ function gsend(g, obj) { if (g.ws?.readyState === 1) g.ws.send(JSON.stringify(ob
 function onGroupServer(g, m) {
   switch (m.t) {
     case "hello":
-      gsend(g, g.kind === "new" ? { t: "g-create", name: g.name } : { t: "g-join", room: g.code, name: g.name });
+      gsend(g, g.kind === "new"
+        ? { t: "g-create", name: g.name, langs: myLangs(), title: g.opts.title || "", public: !!g.opts.public, join: g.opts.join || "approve", pass: g.opts.pass || "" }
+        : { t: "g-join", room: g.code, name: g.name, langs: myLangs(), pass: g.opts.pass || "" });
+      g.opts.pass = ""; // not kept around
+      break;
       break;
     case "g-created":
       g.code = m.room; g.me = m.me;
       $("[data-group-code]").textContent = fmtGroup(g.code);
-      gsys("Your group is ready. Share the code with the people you want to invite — you'll decide who gets in.");
+      gsys({ approve: "Your group is ready. Share the code with the people you want to invite — you'll decide who gets in.",
+        password: "Your group is ready. People need the code (or to find it in search, if public) and the group password.",
+        auto: "Your group is ready. Anyone with the code can join straight away." }[g.join] || "Your group is ready.");
       gStatus();
       break;
     case "g-waiting": gsys("Waiting for the host to let you in…"); break;
     case "g-result": {
-      const why = { unavailable: "No open group has that code.", declined: "The host didn't let you in.", full: `That group is full (${GROUP_MAX} people).`, too_many: "Too many tries. Please wait a few minutes." }[m.r] || "Couldn't join.";
+      if (m.r === "need_password" || m.r === "wrong_password") {
+        const code = g.code, title = typeof m.title === "string" ? m.title : "";
+        leaveGroup();
+        show("home", { push: false });
+        if (m.r === "wrong_password") toast("Wrong group password.", 4000);
+        openGroupSheet("join", { code, title, needPass: true });
+        break;
+      }
+      const why = { unavailable: "No open group has that code.", declined: "The host didn't let you in.", full: `That group is full (${GROUP_MAX} people).`, too_many: "Too many tries. Please wait a few minutes.",
+        bad_title: "A public group needs a name (at least 3 letters).", bad_password: "Choose a group password (up to 64 characters)." }[m.r] || "Couldn't join.";
       toast(why, 5000);
       leaveGroup();
       show("home", { push: false });
@@ -2550,6 +2697,15 @@ function onGroupServer(g, m) {
       break;
     case "g-member": gsys("Someone new was let in. Connecting…"); break;
     case "g-knock": gKnock(g, m.mid, m.name); break;
+    case "g-info":
+      g.title = typeof m.title === "string" ? cleanName(m.title).slice(0, 40) : "";
+      g.public = !!m.public;
+      g.join = ["approve", "auto", "password"].includes(m.join) ? m.join : "approve";
+      gInfo(g);
+      break;
+    case "g-auto-joined": gsys(tr("\"{0}\" joined.", cleanName(m.name).slice(0, 24) || "Someone")); break;
+    case "g-settings-ok": toast("Group settings saved"); break;
+    case "g-settings-bad": toast(m.r === "title" ? "A public group needs a name (at least 3 letters)." : "Choose a group password (up to 64 characters)."); break;
     case "g-knock-gone": g.knocks.get(m.mid)?.remove(); g.knocks.delete(m.mid); break;
     case "g-left": {
       const p = g.peers.get(m.mid);
@@ -2557,7 +2713,7 @@ function onGroupServer(g, m) {
       gStatus();
       break;
     }
-    case "g-host": g.host = true; gsys("You're the host now: you decide who can join."); gStatus(); break;
+    case "g-host": g.host = true; gsys("You're the host now: you decide who can join."); gInfo(g); gStatus(); break;
     case "g-signal": gOnSignal(g, m.from, m.data); break;
     case "g-relay": { let b; try { b = b64.dec(m.data); } catch { return; } gOnCipher(g, m.from, b); break; }
     case "error": if (m.msg === "relay limit") gsys("This group has used up its relay allowance for this session."); break;
@@ -2689,6 +2845,12 @@ function gAppend(li) {
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   log.append(li);
   if (stick) log.scrollTop = log.scrollHeight;
+  // Reading something else: count it and show a dot on the Groups tab.
+  if (G && current !== "group" && (li.classList.contains("them") || li.classList.contains("warn"))) {
+    G.unseen = (G.unseen || 0) + 1;
+    renderHomeDots();
+    toast(li.classList.contains("warn") ? "Someone wants to join your group" : tr("New message in {0}", G.title || "your group"));
+  }
 }
 function gsys(text) { const li = document.createElement("li"); li.className = "sys"; li.textContent = text; gAppend(li); }
 function gMsg(text, who, name) {
@@ -2698,6 +2860,15 @@ function gMsg(text, who, name) {
   const t = document.createElement("span"); t.textContent = text; li.append(t);
   gAppend(li);
   if (G) G.count++;
+}
+// Header and note: the group's name, who can find it and how people get in.
+function gInfo(g) {
+  if (G !== g) return;
+  $("[data-group-title]").textContent = g.title || "Group chat";
+  $("[data-action=group-settings]").hidden = !g.host;
+  const vis = g.public ? "Public: anyone can find it by searching." : "Private: only people with the code can find it.";
+  const how = { approve: "The host lets each person in.", password: "People need the group password.", auto: "Anyone who finds it can join straight away." }[g.join] || "";
+  $("[data-group-note]").textContent = `${tr(vis)} ${tr(how)}`;
 }
 function gStatus() {
   const g = G;
@@ -2725,7 +2896,7 @@ function leaveGroup() {
     const code = e.currentTarget.code.value.toUpperCase().replace(/[^0-9A-Z]/g, "");
     if (!GROUP_RE.test(code)) return toast("Enter a group code like K7Q2M-9DXPA");
     e.currentTarget.code.value = "";
-    startGroup("join", code);
+    openGroupSheet("join", { code });
   });
 }
 

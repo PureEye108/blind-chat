@@ -123,6 +123,9 @@ check("turning mailbox off deletes waiting messages", get("/api/inbox", ty).json
 check("not accepting: same answer as unknown", post("/api/mail", {"to": uy, "blob": blob}, tx).status_code == 404 and get("/api/mail/key?to=nobody_zz9", tx).status_code == 404)
 o = get("/api/online", tx).json()
 check("online list hidden unless you're in it", o.get("visible") is False and o.get("people") == [])
+check("group search needs a login", requests.get(BASE + "/api/groups?q=a", timeout=20).status_code == 401)
+g = get("/api/groups?q=%27%20OR%201%3D1%20--", tx).json()
+check("odd group search handled safely", isinstance(g.get("groups"), list))
 
 # security headers
 r = requests.get(BASE + "/", timeout=20)

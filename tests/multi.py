@@ -214,6 +214,90 @@ def main():
         assert not a.locator("#opt-online").is_checked()
         print("ok  talked-to list kept only when chosen; chats and online setting cleared at logout")
 
+
+        # --- Groups: public/private, search, password / open / ask-to-join ---
+        for pg in (a, b, c):
+            if not pg.locator("#s-home").is_visible():
+                pg.goto(BASE); pg.wait_for_selector("html[data-ready='1']")
+        tag = "".join(random.choices(string.ascii_lowercase, k=5))
+        def make_group(pg, title, vis, join, pw=""):
+            pg.click("[data-home-tab=group]")
+            pg.click("[data-action=group-new]")
+            pg.fill("#f-group [name=name]", "Host")
+            pg.fill("#f-group [name=title]", title)
+            pg.check(f"#f-group [name=vis][value={vis}]")
+            pg.check(f"#f-group [name=join][value={join}]")
+            if pw:
+                pg.fill("#f-group [name=pass]", pw)
+            if vis == "public" and join == "auto":
+                pg.once("dialog", lambda d: d.accept())
+            pg.click("#f-group [data-gsheet-go]")
+            expect(pg.locator("[data-group-code]")).not_to_have_text("·····-·····", timeout=15000)
+            expect(pg.locator("[data-group-title]")).to_have_text(title)
+        def leave_group(pg):
+            h = lambda d: d.accept()
+            pg.on("dialog", h)
+            pg.click("[data-action=group-leave]")
+            pg.wait_for_timeout(300)
+            pg.remove_listener("dialog", h)
+        def search(pg, q):
+            pg.click("[data-home-tab=group]")
+            pg.fill("#group-search-input", q)
+            pg.click("[data-group-search] button[type=submit]")
+            pg.wait_for_timeout(1500)
+            return pg.locator("[data-group-results] .group-hit")
+        make_group(a, f"Night owls {tag}", "public", "password", "moon123")
+        hits = search(b, tag)
+        expect(hits).to_have_count(1, timeout=10000)
+        expect(hits.first).to_contain_text("Password")
+        hits.first.click()
+        b.fill("#f-group [name=name]", "Ben")
+        b.fill("#f-group [name=pass]", "wrong")
+        b.click("#f-group [data-gsheet-go]")
+        expect(b.locator("[data-toast]")).to_contain_text("Wrong group password", timeout=15000)
+        expect(b.locator("[data-gsheet]")).to_be_visible()
+        b.fill("#f-group [name=pass]", "moon123")
+        b.click("#f-group [data-gsheet-go]")
+        for pg in (a, b):
+            expect(pg.locator("[data-group-count]")).to_contain_text("2 connected", timeout=30000)
+        print("ok  public group found by search; wrong password refused; right password gets in")
+        # Host switches it to private + ask-to-join: no longer found; joining by code needs approval
+        a.click("[data-action=group-settings]")
+        a.check("#f-group [name=vis][value=private]")
+        a.check("#f-group [name=join][value=approve]")
+        a.click("#f-group [data-gsheet-go]")
+        expect(a.locator("[data-toast]")).to_contain_text("settings saved", timeout=10000)
+        expect(b.locator("[data-group-note]")).to_contain_text("host lets each person in", timeout=10000)
+        expect(search(c, tag)).to_have_count(0)
+        gcode = a.inner_text("[data-group-code]")
+        c.click("[data-home-tab=group]")
+        c.fill("#join-group-input", gcode)
+        c.click("[data-join-group] button[type=submit]")
+        c.fill("#f-group [name=name]", "Kit")
+        c.click("#f-group [data-gsheet-go]")
+        knock = a.locator(".sys.warn", has_text="Kit")
+        expect(knock).to_be_visible(timeout=15000)
+        knock.locator("button", has_text="Let in").click()
+        for pg in (a, b, c):
+            expect(pg.locator("[data-group-count]")).to_contain_text("3 connected", timeout=30000)
+        print("ok  host changed settings: private groups hidden from search, joining asks the host")
+        for pg in (a, b, c):
+            leave_group(pg)
+        # Open public group: straight in, no host action
+        make_group(c, f"Open room {tag}", "public", "auto")
+        hits = search(b, f"open room {tag}")
+        expect(hits).to_have_count(1, timeout=10000)
+        hits.first.click()
+        b.fill("#f-group [name=name]", "Ben")
+        b.click("#f-group [data-gsheet-go]")
+        for pg in (b, c):
+            expect(pg.locator("[data-group-count]")).to_contain_text("2 connected", timeout=30000)
+        expect(c.locator("[data-glog]")).to_contain_text("joined", timeout=5000)
+        c.screenshot(path=f"{SHOTS}/23-open-group.png")
+        for pg in (b, c):
+            leave_group(pg)
+        print("ok  open public group: joined straight away")
+
         bad = [e for e in errors if "favicon" not in e and "Failed to load resource" not in e]
         if bad:
             print("JS errors:", *bad, sep="\n  ")

@@ -228,6 +228,7 @@ fn action_limit(path: &str) -> Option<(&'static str, u32, u64)> {
         "/api/delete" => ("delete", 6, 3600),
         "/api/ice" => ("ice", 120, 3600),
         "/api/mail" => ("mail", 300, 86_400),
+        "/api/groups" => ("groups", 240, 3600),
         "/api/mail/key" => ("mailkey", 300, 3600),
         "/api/mailbox" => ("mailbox", 30, 3600),
         _ => return None,
@@ -675,6 +676,17 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 (Method::Post, "/api/mail") => mail::send(req, &env, &me).await,
                 (Method::Get, "/api/inbox") => mail::inbox(&env, &me).await,
                 (Method::Post, "/api/mail/ack") => mail::ack(req, &env, &me).await,
+                (Method::Get, "/api/groups") => {
+                    let q = req.url()?.query_pairs().find(|(k, _)| k == "q").map(|(_, v)| v.to_string()).unwrap_or_default();
+                    let stub = env.durable_object("LOBBY")?.id_from_name("direct")?.get_stub()?;
+                    let mut u = Url::parse("https://lobby/groups")?;
+                    u.query_pairs_mut().append_pair("q", &q.chars().take(40).collect::<String>());
+                    let mut fwd = Request::new(u.as_str(), Method::Get)?;
+                    fwd.headers_mut()?.set("X-Blind-User", &me)?;
+                    let mut r = stub.fetch_with_request(fwd).await?;
+                    let v: Value = r.json().await?;
+                    json_resp(v, 200)
+                }
                 (Method::Get, "/api/online") => {
                     let stub = env.durable_object("LOBBY")?.id_from_name("direct")?.get_stub()?;
                     let mut fwd = Request::new("https://lobby/online", Method::Get)?;

@@ -6,8 +6,16 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0c0d0f">
   <meta name="referrer" content="no-referrer">
-  <meta name="robots" content="noindex">
-  <title>Blind Chat</title>
+  <title>Blind Chat · Talk to a stranger, privately</title>
+  <meta name="description" content="Free, end-to-end encrypted chat with strangers, friends or small groups. No phone number, no email, nothing kept. Adults 18+.">
+  <link rel="canonical" href="https://blindchat.org/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blind Chat">
+  <meta property="og:title" content="Blind Chat · Talk to a stranger, privately">
+  <meta property="og:description" content="Free, end-to-end encrypted chat. No phone number, no email, nothing kept. Adults 18+.">
+  <meta property="og:url" content="https://blindchat.org/">
+  <meta property="og:image" content="https://blindchat.org/og.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
@@ -62,6 +70,7 @@
         <button class="btn ghost" data-go="login">I have an account</button>
       </div>
       <p class="fine"><span class="badge-18">18+</span> Only for adults. Be kind, stay anonymous.</p>
+      <p class="fine site-links"><a href="/how-it-works">How it works</a> · <a href="/safety">Safety</a> · <a href="/compare">Compare</a> · <a href="/pricing">Pricing</a> · <a href="/faq">FAQ</a></p>
       <p class="fine"><a href="#" data-go="about">About · Contact · Custom software</a></p>
       <p class="fine"><select class="ui-lang" data-ui-lang aria-label="App language"></select></p>
     </div>
@@ -127,6 +136,18 @@
           <button class="link-btn small" data-go="avatar">Change your look →</button>
         </div>
       </div>
+      <div class="home-tabs" role="tablist" aria-label="Chat type">
+        <button type="button" role="tab" data-home-tab="private" aria-selected="true">Private <span class="muted">1 to 1</span><span class="tab-dot" data-tab-dot="private" hidden></span></button>
+        <button type="button" role="tab" data-home-tab="group" aria-selected="false">Groups<span class="tab-dot" data-tab-dot="group" hidden></span></button>
+      </div>
+      <section class="id-card ingroup-card" data-ingroup hidden aria-label="Your group">
+        <div class="id-head">
+          <svg class="ico"><use href="#i-chain"/></svg>
+          <span class="mode-kicker">You're in a group</span>
+        </div>
+        <p><b data-ingroup-title data-notr></b></p>
+        <button class="btn primary" type="button" data-action="group-back">Back to the group →</button>
+      </section>
       <section class="id-card open-chats" data-chat-wrap hidden aria-label="Open chats">
         <div class="id-head">
           <svg class="ico"><use href="#i-lock"/></svg>
@@ -196,12 +217,6 @@
         </div>
         <button class="link-btn small" type="button" data-talked-clear hidden>Clear the list</button>
       </section>
-      <button class="mode-card bot-card" data-action="bot">
-        <span class="mode-kicker">Practice</span>
-        <span class="mode-title">Test bot</span>
-        <span class="mode-desc">Try messages, photos and files with a bot that runs only on your device. Same encryption as a real chat.</span>
-        <span class="mode-go">Open the test chat →</span>
-      </button>
       <div class="id-card">
         <div class="id-head">
           <svg class="ico"><use href="#i-id"/></svg>
@@ -241,6 +256,12 @@
         </div>
         <p class="muted small">Up to 8 people. Everyone connects straight to everyone else, and every pair has its own end-to-end encryption. You decide who gets in.</p>
         <button class="btn primary" type="button" data-action="group-new">Start a group</button>
+        <form class="find-id" data-group-search autocomplete="off">
+          <label for="group-search-input" class="sr">Find a public group</label>
+          <input id="group-search-input" name="q" placeholder="Find a public group" maxlength="40" spellcheck="false">
+          <button class="btn" type="submit">Search</button>
+        </form>
+        <div class="group-results" data-group-results hidden></div>
         <form class="find-id" data-join-group autocomplete="off">
           <label for="join-group-input" class="sr">Group code</label>
           <input id="join-group-input" class="mono" name="code" placeholder="Group code" maxlength="11" autocapitalize="characters" spellcheck="false">
@@ -479,6 +500,13 @@
         </div>
         <label class="switch"><input type="checkbox" id="opt-allow-id"><span></span></label>
       </div>
+      <div class="toggle-row">
+        <div>
+          <b>Let people I've chatted with start a chat without asking</b>
+          <p class="muted">Your saved contacts and the people you talked to from Who's online open a chat with you straight away, as a new tab. Everyone else still has to wait for you to accept.</p>
+        </div>
+        <label class="switch"><input type="checkbox" id="opt-auto-known"><span></span></label>
+      </div>
       <div class="group">
         <button class="row-btn" data-go="rules">Rules and safety tips</button>
         <button class="row-btn" data-go="privacy">How your privacy is protected</button>
@@ -497,11 +525,13 @@
   <!-- ============ GROUP CHAT ============ -->
   <section class="screen chat-screen" id="s-group" data-screen hidden>
     <header class="chat-head">
-      <button class="icon-btn" data-action="group-leave" aria-label="Leave the group">✕</button>
+      <button class="icon-btn" data-action="group-home" aria-label="Home (you stay in the group)" title="Home (you stay in the group)">←</button>
+      <button class="icon-btn" data-action="group-leave" aria-label="Leave the group" title="Leave the group">✕</button>
       <div class="who">
-        <b>Group chat</b>
+        <b data-group-title>Group chat</b>
         <span class="link-state" data-group-count>Connecting…</span>
       </div>
+      <button class="icon-btn" data-action="group-settings" aria-label="Group settings" title="Group settings" hidden>⚙</button>
     </header>
     <button class="seal" data-action="copy-group">
       <svg class="ico lock" aria-hidden="true"><use href="#i-lock"/></svg>
@@ -583,6 +613,31 @@
   </section>
 
   <!-- ============ REPORT SHEET ============ -->
+  <div class="sheet-wrap" data-gsheet hidden>
+    <form class="sheet" id="f-group" autocomplete="off">
+      <h3 data-gsheet-title>Start a group</h3>
+      <label class="field" data-gf="name">Name to show in this group (not your username) <input name="name" maxlength="24"></label>
+      <label class="field" data-gf="title">Group name <input name="title" maxlength="40" placeholder="e.g. Night owls, Hanoi photographers"></label>
+      <fieldset class="field gopts" data-gf="vis">
+        <legend>Who can find it</legend>
+        <label><input type="radio" name="vis" value="private" checked><span>Private: only people you give the code to</span></label>
+        <label><input type="radio" name="vis" value="public"><span>Public: anyone can find it by searching</span></label>
+      </fieldset>
+      <fieldset class="field gopts" data-gf="join">
+        <legend>How people get in</legend>
+        <label><input type="radio" name="join" value="approve" checked><span>Ask me: I let each person in</span></label>
+        <label><input type="radio" name="join" value="password"><span>Password: anyone who knows the group password</span></label>
+        <label><input type="radio" name="join" value="auto"><span>Open: anyone can join straight away</span></label>
+      </fieldset>
+      <label class="field" data-gf="pass">Group password <input name="pass" type="password" maxlength="64" autocomplete="new-password"></label>
+      <p class="muted small" data-gsheet-note></p>
+      <p class="error" data-error role="alert"></p>
+      <div class="row">
+        <button class="btn primary" type="submit" data-gsheet-go>Start</button>
+        <button class="btn ghost" type="button" data-gsheet-close>Cancel</button>
+      </div>
+    </form>
+  </div>
   <div class="sheet-wrap" data-compose hidden>
     <form class="sheet" id="f-compose" autocomplete="off">
       <h3>Leave a message</h3>
