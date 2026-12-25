@@ -485,3 +485,12 @@ select.ui-lang { width: 100%; max-width: 320px; padding: 10px 12px; border-radiu
 .gopts input[type="radio"] { width: 18px; height: 18px; min-height: 0; flex: none; padding: 0; margin: 2px 0 0; }
 .gopts label > :not(input) { flex: 1; }
 #group-search-input { font-family: var(--sans); text-transform: none; letter-spacing: normal; text-align: start; }
+/* Guest mode: no account, nothing kept */
+[data-guest-only]{display:none!important}
+html[data-guest] [data-guest-only]{display:revert!important}
+html[data-guest] [data-needs-account]{display:none!important}
+html[data-guest] .callout.guest-note{display:block!important;margin:12px 0}
+.guest-note .link-btn{display:block;margin-top:6px}
+.name-row{display:flex;gap:8px;align-items:center}
+.name-row input{flex:1;min-width:0}
+.guest-tag{font-size:.75em;color:var(--muted,#9a9890);border:1px solid currentColor;border-radius:6px;padding:0 5px;margin-left:5px;vertical-align:1px}

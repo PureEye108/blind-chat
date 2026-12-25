@@ -919,6 +919,11 @@ impl DurableObject for Lobby {
                     send(&ws, json!({"t":"call_result","r":"invalid"}));
                     return Ok(());
                 }
+                if target_user.is_none() && me.chat_id.is_empty() {
+                    // Guests have no Chat ID of their own, so they can't use the private line by ID.
+                    send(&ws, json!({"t":"call_result","r":"need_account"}));
+                    return Ok(());
+                }
                 if target_user.is_none() && target == me.chat_id {
                     send(&ws, json!({"t":"call_result","r":"self"}));
                     return Ok(());

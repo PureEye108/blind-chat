@@ -68,6 +68,7 @@
       <div class="stack">
         <button class="btn primary" data-go="signup">Create an account</button>
         <button class="btn ghost" data-go="login">I have an account</button>
+        <button class="btn ghost" data-go="guest">Chat as a guest, no account</button>
       </div>
       <p class="fine"><span class="badge-18">18+</span> Only for adults. Be kind, stay anonymous.</p>
       <p class="fine site-links"><a href="/how-it-works">How it works</a> · <a href="/safety">Safety</a> · <a href="/compare">Compare</a> · <a href="/pricing">Pricing</a> · <a href="/faq">FAQ</a></p>
@@ -106,6 +107,33 @@
     </form>
   </section>
 
+  <!-- ============ GUEST ============ -->
+  <section class="screen" id="s-guest" data-screen hidden>
+    <header class="bar"><button class="icon-btn" data-go="welcome" aria-label="Back">←</button><h2>Chat as a guest</h2></header>
+    <form class="form" id="f-guest" autocomplete="off" novalidate>
+      <p class="hint">No account and no password. Your guest name and your chats disappear when you close Blind Chat.</p>
+      <label>Guest name
+        <span class="name-row">
+          <input name="name" maxlength="20" autocapitalize="none" spellcheck="false" placeholder="3–20 letters, numbers or _">
+          <button class="btn ghost small" type="button" data-guest-random>🎲 Random</button>
+        </span>
+      </label>
+      <p class="hint">Leave it empty to get a random name. Don't use your real name.</p>
+      <label>Year of birth
+        <input name="birth" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required placeholder="e.g. 1990" autocomplete="off">
+      </label>
+      <p class="hint">Only used to check you're 18 or older. It isn't stored.</p>
+      <div class="callout">
+        As a guest you can talk to strangers, use Who's online and join groups. Saved contacts, a Chat ID and offline messages need a free account.
+      </div>
+      <label class="check"><input type="checkbox" name="agree" required>
+        <span>I'm 18 or older. I'll be respectful, I won't share anything that identifies me or anyone else, and I accept the <a href="#" data-go="rules">rules</a>, the <a href="/terms" target="_blank">terms</a> and the <a href="/privacy" target="_blank">privacy policy</a>.</span>
+      </label>
+      <p class="error" role="alert" data-error></p>
+      <button class="btn primary" type="submit">Start chatting</button>
+    </form>
+  </section>
+
   <!-- ============ LOG IN ============ -->
   <section class="screen" id="s-login" data-screen hidden>
     <header class="bar"><button class="icon-btn" data-go="welcome" aria-label="Back">←</button><h2>Log in</h2></header>
@@ -132,9 +160,13 @@
       <div class="hello-row">
         <button class="avatar-btn" data-go="avatar" aria-label="Change your avatar" data-my-avatar></button>
         <div>
-          <p class="hello">Signed in as <b data-username></b></p>
+          <p class="hello"><span data-needs-account>Signed in as</span><span data-guest-only>Guest:</span> <b data-username></b></p>
           <button class="link-btn small" data-go="avatar">Change your look →</button>
         </div>
+      </div>
+      <div class="callout guest-note" data-guest-only>
+        You're a guest. Your name and chats disappear when you close Blind Chat. Saved contacts, a Chat ID and offline messages need a free account.
+        <button class="link-btn small" type="button" data-action="guest-signup">Make a free account →</button>
       </div>
       <div class="home-tabs" role="tablist" aria-label="Chat type">
         <button type="button" role="tab" data-home-tab="private" aria-selected="true">Private <span class="muted">1 to 1</span><span class="tab-dot" data-tab-dot="private" hidden></span></button>
@@ -157,7 +189,7 @@
         <div class="chat-tabs" data-chat-tabs="home"></div>
         <p class="muted small">Kept only while you're logged in on this device. Logging out deletes them.</p>
       </section>
-      <section class="id-card inbox-card" data-inbox-wrap hidden aria-label="Offline messages">
+      <section class="id-card inbox-card" data-needs-account data-inbox-wrap hidden aria-label="Offline messages">
         <div class="id-head">
           <svg class="ico"><use href="#i-key"/></svg>
           <span class="mode-kicker">Messages while you were away</span>
@@ -208,7 +240,7 @@
           <span class="mode-kicker">People you talked to</span>
         </div>
         <ol class="contact-list" data-talked></ol>
-        <div class="toggle-row">
+        <div class="toggle-row" data-needs-account>
           <div>
             <b>Keep this list after I log out</b>
             <p class="muted small">Only usernames, never messages. Kept locked with your password. Off: the list is deleted when you log out.</p>
@@ -217,7 +249,7 @@
         </div>
         <button class="link-btn small" type="button" data-talked-clear hidden>Clear the list</button>
       </section>
-      <div class="id-card">
+      <div class="id-card" data-needs-account>
         <div class="id-head">
           <svg class="ico"><use href="#i-id"/></svg>
           <span class="mode-kicker">Mode 2 · Private line</span>
@@ -236,7 +268,7 @@
           <button class="btn primary" type="submit">Connect</button>
         </form>
       </div>
-      <section class="id-card contacts-card" aria-label="Saved contacts">
+      <section class="id-card contacts-card" data-needs-account aria-label="Saved contacts">
         <div class="id-head">
           <svg class="ico"><use href="#i-key"/></svg>
           <span class="mode-kicker">Saved contacts</span>
@@ -409,7 +441,7 @@
         <select id="opt-ui-lang" class="ui-lang" data-ui-lang></select>
         <p class="muted small">Translations are made in advance and stay on your device.</p>
       </div>
-      <form class="lang-box" id="f-mailbox">
+      <form class="lang-box" id="f-mailbox" data-needs-account>
         <div class="toggle-row">
           <div>
             <b>Receive messages while I'm offline</b>
@@ -493,7 +525,7 @@
         </div>
         <label class="switch"><input type="checkbox" id="opt-hide-ip"><span></span></label>
       </div>
-      <div class="toggle-row">
+      <div class="toggle-row" data-needs-account>
         <div>
           <b>Accept requests by Chat ID</b>
           <p class="muted">When on, people who know your Chat ID can ask to chat with you while the app is open. You always choose to accept or decline. Turn off to be unreachable.</p>
@@ -513,9 +545,10 @@
         <button class="row-btn" data-go="about">About and contact</button>
       </div>
       <div class="group">
-        <button class="row-btn" data-action="logout">Log out</button>
-        <button class="row-btn" data-action="logout-all">Log out on every device</button>
-        <button class="row-btn danger" data-action="delete">Delete my account</button>
+        <button class="row-btn" data-action="logout" data-needs-account>Log out</button>
+        <button class="row-btn" data-action="logout" data-guest-only>End guest session</button>
+        <button class="row-btn" data-action="logout-all" data-needs-account>Log out on every device</button>
+        <button class="row-btn danger" data-action="delete" data-needs-account>Delete my account</button>
       </div>
       <p class="muted small">Blind Chat · test version</p>
     </div>

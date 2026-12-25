@@ -5,7 +5,7 @@ import pathlib, html
 
 WEB = pathlib.Path(__file__).resolve().parent.parent / "web"
 SITE = "https://blindchat.org"
-UPDATED = "22 December 2026"
+UPDATED = "24 December 2026"
 EMAIL = "hung108phung@gmail.com"
 REPO = "https://github.com/PureEye108/blind-chat"
 
@@ -156,6 +156,7 @@ PAGES["pricing"] = ("Pricing", "Blind Chat is free: every feature, no ads, no pa
 
 PAGES["faq"] = ("FAQ", "Answers to common questions about Blind Chat: privacy, accounts, safety, groups, files and apps.", f"""
 <h2>Is it really free?</h2><p>Yes. No ads, no paid tier. See <a href="/pricing">Pricing</a>.</p>
+<h2>Can I use it without an account?</h2><p>Yes. Choose <b>Chat as a guest</b>, pick a name or take a random one, and confirm you're 18 or over. You can talk to strangers, use Who's online and join groups. Your guest name and chats disappear when you close Blind Chat. Saved contacts, a Chat ID and offline messages need a free account.</p>
 <h2>Why don't you ask for my email or phone?</h2><p>Because then we'd have it. A nickname and password are enough to log in.</p>
 <h2>I forgot my password. Can you reset it?</h2><p>No. We don't keep an email or phone number, so there's no way to prove the account is yours. Write your password down somewhere safe.</p>
 <h2>Can you read my messages?</h2><p>No. They're locked on your device with keys we never get, and they aren't saved. See <a href="/how-it-works">How it works</a>.</p>

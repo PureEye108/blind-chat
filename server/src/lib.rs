@@ -12,10 +12,13 @@
 //!   POST /api/chat-id/rotate                              (Bearer token) new shareable Chat ID
 //!   POST /api/settings   {allowIdRequests}                (Bearer token)
 //!   GET  /api/vault, POST /api/vault {blob}               (Bearer token) encrypted contacts
+//!   POST /api/guest      {name, birthYear, agree}           -> guest token (no account)
+//!   POST /api/guest/end  (Bearer token, or {token} for sendBeacon) ends a guest session
 //!   GET  /ws/talk, /ws/date, /ws/direct   WebSocket to the Lobby (token in Sec-WebSocket-Protocol)
 //! Everything else is the web app, served from static assets.
 
 mod auth;
+mod guest;
 mod lobby;
 
 mod mail;
@@ -103,7 +106,7 @@ async fn load_profile(env: &Env, user: &str) -> Result<Option<Profile>> {
     Ok(Some(Profile { banned, chat_id, allow_id_requests }))
 }
 
-fn keys(env: &Env) -> Result<Keys> {
+pub(crate) fn keys(env: &Env) -> Result<Keys> {
     Ok(Keys::from_secret(&env.secret("SERVER_SECRET")?.to_string()))
 }
 
@@ -156,6 +159,9 @@ const PAUSED_MSG: &str = "This account is paused while a safety report is review
 /// banned account, or one that chose "log out everywhere", is cut off at once and
 /// not when its token runs out.
 async fn standing(env: &Env, user: &str, epoch: u64) -> Result<Standing> {
+    if guest::is_guest(user) {
+        return Ok(if guest::alive(env, user).await? { Standing::Ok } else { Standing::Gone });
+    }
     let row: Option<Value> = env
         .d1("DB")?
         .prepare("SELECT banned, sess_epoch FROM users WHERE username = ?1")
@@ -206,7 +212,7 @@ pub(crate) async fn within_limit(env: &Env, kind: &str, id: &str, max: u32, wind
     Ok(n.unwrap_or(1.0) <= max as f64)
 }
 
-fn client_ip(req: &Request) -> String {
+pub(crate) fn client_ip(req: &Request) -> String {
     req.headers().get("CF-Connecting-IP").ok().flatten().unwrap_or_else(|| "local".into())
 }
 
@@ -236,7 +242,7 @@ fn action_limit(path: &str) -> Option<(&'static str, u32, u64)> {
 }
 
 /// Days since 1970-01-01 → (year, month, day). (Howard Hinnant's civil_from_days.)
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -340,7 +346,12 @@ async fn register(mut req: Request, env: &Env) -> Result<Response> {
         .bind(&[user.clone().into()])?
         .first(None)
         .await?;
-    if exists.is_some() {
+    let guest_now: Option<Value> = db
+        .prepare("SELECT 1 AS x FROM guests WHERE name = ?1 AND created_at > ?2")
+        .bind(&[format!("{}{user}", guest::PREFIX).into(), ((now_secs() - auth::SESSION_SECS) as f64).into()])?
+        .first(None)
+        .await?;
+    if exists.is_some() || guest_now.is_some() {
         return err("That username is taken", 409);
     }
     db.prepare("INSERT INTO users (username, public_key, created_at) VALUES (?1, ?2, ?3)")
@@ -488,6 +499,11 @@ async fn report(mut req: Request, env: &Env, me: &str) -> Result<Response> {
         .bind(&[t.partner.clone().into(), week_ago.into(), day_ago.into()])?
         .first(Some("n"))
         .await?;
+    if guest::is_guest(&t.partner) {
+        // Guests have no account to pause: the report ends their session straight away.
+        guest::reported(env, &t.partner).await?;
+        return json_resp(json!({ "ok": true }), 200);
+    }
     if reason == "underage" || reason == "child_safety" || n.unwrap_or(0.0) as i64 >= AUTO_BAN_REPORTERS {
         // Paused, not banned: nobody is removed for good by reports alone. A person
         // reviews the reports (see docs/SECURITY.md) and lifts the pause or confirms a ban.
@@ -580,11 +596,14 @@ async fn websocket(req: Request, env: &Env, mode: &str) -> Result<Response> {
     if !within_limit(env, "ws", &user, 240, 3600).await? {
         return err(SLOW_DOWN, 429);
     }
-    let profile = match load_profile(env, &user).await? {
+    let profile = if guest::is_guest(&user) {
+        // Guests have no Chat ID and can't be reached by one.
+        Profile { banned: false, chat_id: String::new(), allow_id_requests: false }
+    } else { match load_profile(env, &user).await? {
         None => return err("Please log in again", 401),
         Some(p) if p.banned => return err("This account has been banned", 403),
         Some(p) => p,
-    };
+    } };
     let mut fwd = Request::new_with_init(
         req.url()?.as_str(),
         RequestInit::new().with_method(Method::Get).with_headers(req.headers().clone()),
@@ -605,6 +624,9 @@ async fn signed_in(req: &Request, env: &Env, path: &str) -> Result<std::result::
         Standing::Banned => return Ok(Err(err("This account has been banned", 403)?)),
         Standing::Paused => return Ok(Err(err(PAUSED_MSG, 403)?)),
         Standing::Ok => {}
+    }
+    if guest::is_guest(&me) && guest::blocked_path(path) {
+        return Ok(Err(err(guest::NEED_ACCOUNT, 403)?));
     }
     if let Some((kind, max, window)) = action_limit(path) {
         if !within_limit(env, kind, &me, max, window).await? {
@@ -641,6 +663,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         (Method::Post, "/api/register") => register(req, &env).await,
         (Method::Post, "/api/challenge") => challenge(req, &env).await,
         (Method::Post, "/api/login") => login(req, &env).await,
+        (Method::Post, "/api/guest") => guest::start(req, &env).await,
+        (Method::Post, "/api/guest/end") => guest::end(req, &env).await,
         (m, p) if p.starts_with("/api/") => match signed_in(&req, &env, p).await? {
             Err(resp) => Ok(resp),
             Ok(me) => match (m, p) {
@@ -651,6 +675,9 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                         .run()
                         .await?;
                     json_resp(json!({ "ok": true }), 200)
+                }
+                (Method::Get, "/api/me") if guest::is_guest(&me) => {
+                    json_resp(json!({ "username": me, "guest": true, "chatId": "", "allowIdRequests": false }), 200)
                 }
                 (Method::Get, "/api/me") => match load_profile(&env, &me).await? {
                     None => err("Please log in again", 401),
@@ -725,6 +752,9 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
 async fn scheduled(_ev: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     if let Err(e) = mail::sweep(&env).await {
         console_error!("sweep: {e}");
+    }
+    if let Err(e) = guest::sweep(&env).await {
+        console_error!("guest sweep: {e}");
     }
 }
 

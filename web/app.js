@@ -22,11 +22,23 @@ const WIDEN_AFTER_MS = 20000;
 // ---------------------------------------------------------------------------
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+// Guest mode (no account): everything about the session lives in this tab only
+// (sessionStorage), so closing Blind Chat forgets it. Settings like the app language
+// still use the device's normal storage.
+let GUEST = (() => { try { return sessionStorage.getItem("bc.guest") === "1"; } catch { return false; } })();
+const SESSION_KEYS = new Set(["token", "user", "chatId", "idKey", "vaultKey", "contacts", "recent", "talked", "inbox", "online", "keepTalked", "pins", "allowId", "guestName", "guestYear"]);
+const storeArea = (k) => (GUEST && SESSION_KEYS.has(k) ? sessionStorage : localStorage);
 const store = {
-  get(k, d = null) { try { const v = localStorage.getItem("bc." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem("bc." + k, JSON.stringify(v)); } catch {} },
-  del(k) { try { localStorage.removeItem("bc." + k); } catch {} },
+  get(k, d = null) { try { const v = storeArea(k).getItem("bc." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { storeArea(k).setItem("bc." + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { storeArea(k).removeItem("bc." + k); } catch {} },
 };
+if (GUEST) document.documentElement.dataset.guest = "";
+// How a username is shown: "@name" for accounts, "name (guest)" for guests.
+const USER_RE = /^~?[a-z0-9_]{3,20}$/;
+const isGuestName = (u) => typeof u === "string" && u.startsWith("~");
+const at = (u) => (isGuestName(u) ? `${u.slice(1)} (${tr("guest")})` : "@" + u);
+const plainName = (u) => (isGuestName(u) ? `${u.slice(1)} (${tr("guest")})` : u || "");
 const b64 = {
   enc(u8) { let s = ""; for (const b of u8) s += String.fromCharCode(b); return btoa(s); },
   dec(str) { const s = atob(str); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; },
@@ -52,7 +64,8 @@ async function api(path, body, method = body ? "POST" : "GET") {
     throw new Error("Can't reach the server. Check your connection.");
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== "/api/login") {
+  if (res.status === 401 && path !== "/api/login" && path !== "/api/guest") {
+    if (GUEST) { resumeGuest(); throw new Error(data.error || "Reconnecting…"); }
     signOut(false);
     throw new Error(data.error || "Please log in again");
   }
@@ -197,7 +210,88 @@ function signedIn(username, token, chatId) {
   show("home", { push: false });
 }
 
+// ---------------------------------------------------------------------------
+// Guest mode
+// ---------------------------------------------------------------------------
+const GADJ = ["quiet", "gentle", "brave", "calm", "lucky", "sunny", "misty", "silver", "golden", "kind", "swift", "shy", "bright", "cosy", "wild", "happy", "sleepy", "clever", "humble", "jolly", "lone", "soft", "bold", "warm"];
+const GANIMAL = ["fox", "owl", "otter", "panda", "tiger", "koala", "heron", "lynx", "robin", "whale", "deer", "crane", "wolf", "seal", "finch", "hare", "moth", "swan", "yak", "bee", "crow", "lark", "mole", "newt"];
+function randomGuestName() {
+  const r = crypto.getRandomValues(new Uint8Array(3));
+  return `${GADJ[r[0] % GADJ.length]}_${GANIMAL[r[1] % GANIMAL.length]}_${10 + (r[2] % 90)}`;
+}
+$("[data-guest-random]").addEventListener("click", () => { $("#f-guest [name=name]").value = randomGuestName(); });
+function enterGuest(r, year) {
+  try { sessionStorage.setItem("bc.guest", "1"); } catch {}
+  GUEST = true;
+  document.documentElement.dataset.guest = "";
+  store.set("guestName", r.name);
+  store.set("guestYear", year);
+  store.set("allowId", false);
+  // A fresh identity key for this visit only: it proves "same person" inside a chat and is then forgotten.
+  if (!store.get("idKey")) store.set("idKey", b64.enc(crypto.getRandomValues(new Uint8Array(32))));
+}
+$("#f-guest").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.currentTarget;
+  const d = Object.fromEntries(new FormData(f));
+  formError(f, "");
+  const year = Number(d.birth);
+  const thisYear = new Date().getFullYear();
+  if (!/^\d{4}$/.test(d.birth || "") || year < thisYear - 120 || year > thisYear) return formError(f, "Please enter your year of birth, like 1990");
+  if (thisYear - year < 18) return formError(f, "Blind Chat is only for people aged 18 and over");
+  if (!f.agree.checked) return formError(f, "Please accept the rules to continue");
+  setBusy(f, true, "Starting…");
+  try {
+    const r = await api("/api/guest", { name: (d.name || "").trim(), birthYear: year, agree: true });
+    enterGuest(r, year);
+    signedIn(r.username, r.token);
+    f.reset();
+    toast(tr("You're {0}. Nothing is kept when you close Blind Chat.", r.name));
+  } catch (err) {
+    formError(f, String(err.message || err));
+  } finally {
+    setBusy(f, false);
+  }
+});
+// After a reload the old guest session was ended when the page closed: start a new
+// one with the same name, or a random one if someone took it meanwhile.
+let resuming = null;
+function resumeGuest() {
+  if (resuming) return resuming;
+  resuming = (async () => {
+    const year = store.get("guestYear");
+    const name = store.get("guestName") || "";
+    if (!year) { signOut(true); return; }
+    let r = null;
+    for (const n of [name, ""]) {
+      try {
+        const res = await fetch(API + "/api/guest", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: n, birthYear: year, agree: true }), cache: "no-store", credentials: "omit" });
+        const d = await res.json().catch(() => ({}));
+        if (res.ok) { r = d; break; }
+        if (res.status !== 409) { signOut(true); toast(d.error || "Please start again"); return; }
+      } catch { toast("Can't reach the server. Check your connection."); return; }
+    }
+    if (!r) { signOut(true); return; }
+    store.set("token", r.token);
+    store.set("user", r.username);
+    store.set("guestName", r.name);
+    if (r.name !== name) toast(tr("Your guest name is now {0}.", r.name));
+    if (current === "home") renderHome();
+    restartListener();
+  })().finally(() => { resuming = null; });
+  return resuming;
+}
+function endGuestOnServer() {
+  const token = store.get("token");
+  if (!GUEST || !token) return;
+  try { navigator.sendBeacon(API + "/api/guest/end", new Blob([JSON.stringify({ token })], { type: "text/plain" })); } catch {}
+}
+// Closing or leaving the page ends the guest session at once and frees the name.
+window.addEventListener("pagehide", endGuestOnServer);
+
 function signOut(showWelcome = true) {
+  const wasGuest = GUEST;
+  if (wasGuest) endGuestOnServer();
   stopListener();
   leaveGroup();
   store.del("token");
@@ -215,7 +309,13 @@ function signOut(showWelcome = true) {
   for (const c of [...CHATS]) { S = c; endChat("left", { silent: true }); }
   A = null; S = null;
   history.length = 0;
-  if (showWelcome) show("welcome", { push: false });
+  if (wasGuest) {
+    store.del("guestName"); store.del("guestYear"); store.del("pins"); store.del("allowId");
+    try { sessionStorage.removeItem("bc.guest"); } catch {}
+    GUEST = false;
+    delete document.documentElement.dataset.guest;
+  }
+  if (showWelcome || wasGuest) show("welcome", { push: false });
   else { show("login", { push: false }); }
 }
 
@@ -241,7 +341,7 @@ function renderHomeDots() {
 }
 for (const b of $$("[data-home-tab]")) b.addEventListener("click", () => setHomeTab(b.dataset.homeTab));
 function renderHome() {
-  $("[data-username]").textContent = "@" + (store.get("user") || "");
+  $("[data-username]").textContent = GUEST ? store.get("guestName") || "" : "@" + (store.get("user") || "");
   setHomeTab(store.get("homeTab", "private"));
   renderHomeOnline();
   renderTalked();
@@ -341,7 +441,7 @@ async function startSearch(mode, { target = null, user = null, ws: givenWs = nul
   }
   const chat = givenChat || new Chat();
   S = newSession({
-    mode, chat, name: peerId || (user ? "@" + user : null) || target || alias(), target, targetUser: user, pick,
+    mode, chat, name: peerId || (user ? at(user) : null) || target || alias(), target, targetUser: user, pick,
   });
   // In the background: the chat opens as a new tab without taking the screen.
   if (background) {
@@ -351,7 +451,7 @@ async function startSearch(mode, { target = null, user = null, ws: givenWs = nul
   $("#s-search").classList.toggle("date-mode", mode === "date");
   $("#s-search .vault-lock use").setAttribute("href", mode === "date" ? "#i-heart" : "#i-lock");
   $("[data-search-title]").textContent =
-    mode === "date" ? "Looking for a match…" : mode === "direct" ? (user ? tr("Calling {0}…", "@" + user) : target ? tr("Calling {0}…", target) : "Opening a private line…") : pick ? `Connecting you with ${pick}…` : "Looking for someone…";
+    mode === "date" ? "Looking for a match…" : mode === "direct" ? (user ? tr("Calling {0}…", at(user)) : target ? tr("Calling {0}…", target) : "Opening a private line…") : pick ? `Connecting you with ${pick}…` : "Looking for someone…";
   $("[data-search-status]").textContent = "Connecting";
   show("search", { push: current !== "search" && current !== "chat" });
   }
@@ -458,6 +558,7 @@ function onLobby(m) {
         busy: "They're busy right now. Try again soon.",
         invalid: "That doesn't look like a Chat ID (format XXXX-XXXX)",
         self: "That's your own Chat ID",
+        need_account: "Guests can't use Chat IDs. Make a free account to use the private line.",
         too_many: "Too many requests. Wait a few minutes.",
         not_visible: "Turn on \"Show me in Who's online\" first. People you call from the list see your username too.",
       }[m.r] || "Couldn't connect";
@@ -499,7 +600,7 @@ async function onMatched(m) {
     return searchFailed("Secure connection failed. Please try again.");
   }
   S.code = code;
-  if (S.mode === "direct" && typeof m.peer_user === "string" && m.peer_user) { S.name = "@" + m.peer_user; S.peerUser = m.peer_user; addTalked(m.peer_user); }
+  if (S.mode === "direct" && typeof m.peer_user === "string" && m.peer_user) { S.name = at(m.peer_user); S.peerUser = m.peer_user; addTalked(m.peer_user); }
   else if (S.mode === "direct" && m.peer_chat_id) S.name = m.peer_chat_id;
   else if (m.peer_alias) S.name = m.peer_alias;
   S.peerLangs = Array.isArray(m.peer_langs) ? m.peer_langs : [];
@@ -1005,7 +1106,12 @@ const actions = {
     $("[data-sheet]").hidden = true;
     endChat("me");
   },
-  logout() { if (confirm("Log out on this device?")) signOut(true); },
+  logout() { if (confirm(GUEST ? "End your guest session? Your guest name and chats disappear." : "Log out on this device?")) signOut(true); },
+  "guest-signup"() {
+    if (!confirm("Your guest session will end and your chats will close. Make an account now?")) return;
+    signOut(true);
+    show("signup");
+  },
   async "logout-all"() {
     if (!confirm("Log out on every device? Anyone using your account anywhere will have to enter the password again.")) return;
     try { await api("/api/logout-all", {}); } catch (e) { return toast(e.message); }
@@ -1355,7 +1461,8 @@ function setKeepButton() {
   if (S !== A) return;
   const byId = S.mode === "direct" && ID_RE.test(S.name);
   const saved = byId ? contactsList().some((c) => c.chatId === S.name) : S.iKeep;
-  b.hidden = S.mode === "bot";
+  // Guests have nothing to keep contacts in.
+  b.hidden = S.mode === "bot" || GUEST;
   b.classList.toggle("on", !!saved);
   b.textContent = byId ? (saved ? "★ Saved" : "☆ Save contact") : (saved ? "★ Asked to keep in touch" : "☆ Keep in touch");
 }
@@ -1469,6 +1576,7 @@ function renderContacts() {
 async function refreshMe() {
   try {
     const r = await api("/api/me");
+    if (r.guest) { if (current === "home") renderHome(); restartListener(); return; }
     store.set("chatId", r.chatId);
     store.set("allowId", !!r.allowIdRequests);
     if (r.mailbox) { mailbox = r.mailbox; renderMailboxSettings(); loadInbox(); }
@@ -1565,9 +1673,9 @@ let incomingTimer = null;
 function showIncoming(from, user) {
   if (!L) return;
   L.from = from;
-  L.fromUser = typeof user === "string" && /^[a-z0-9_]{3,20}$/.test(user) ? user : null;
+  L.fromUser = typeof user === "string" && USER_RE.test(user) ? user : null;
   const known = contactsList().find((c) => c.chatId === from);
-  $("[data-incoming-from]").textContent = L.fromUser ? tr("@{0} · from Who's online", L.fromUser) : known && known.name !== from ? `${known.name} (${from})` : from;
+  $("[data-incoming-from]").textContent = L.fromUser ? (isGuestName(L.fromUser) ? tr("{0} · from Who's online", at(L.fromUser)) : tr("@{0} · from Who's online", L.fromUser)) : known && known.name !== from ? `${known.name} (${from})` : from;
   $("[data-incoming]").hidden = false;
   let left = 30;
   $("[data-incoming-timer]").textContent = `(${left})`;
@@ -1602,7 +1710,7 @@ function acceptIncoming({ background = false } = {}) {
   L = null; // this socket now carries the chat
   clearInterval(me.ping);
   const chat = new Chat();
-  startSearch("direct", { ws: me.ws, chat, peerId: me.fromUser ? "@" + me.fromUser : me.from, background });
+  startSearch("direct", { ws: me.ws, chat, peerId: me.fromUser ? at(me.fromUser) : me.from, background });
   me.ws.send(JSON.stringify({ t: "accept", pub: chat.myPublic(), langs: myLangs(), translate: translateOn(), avatar: myAvatar() }));
   setTimeout(startListener, 300); // keep taking requests
 }
@@ -1638,13 +1746,13 @@ function renderOnline(r) {
     return;
   }
   for (const pp of r.people) {
-    if (typeof pp.user !== "string" || !/^[a-z0-9_]{3,20}$/.test(pp.user)) continue;
+    if (typeof pp.user !== "string" || !USER_RE.test(pp.user)) continue;
     const b = document.createElement("button");
     b.className = "person";
     b.setAttribute("data-notr", "");
-    b.title = tr("Chat with {0}", "@" + pp.user);
+    b.title = tr("Chat with {0}", at(pp.user));
     const dot = document.createElement("span"); dot.innerHTML = avatarSVG(validAvatar(pp.avatar) ? pp.avatar : "", 24, pp.user);
-    const nm = document.createElement("span"); nm.textContent = "@" + pp.user;
+    const nm = document.createElement("span"); nm.textContent = at(pp.user);
     const lg = document.createElement("span"); lg.className = "lg"; lg.textContent = (pp.langs || []).slice(0, 3).map((c) => String(c).toUpperCase()).join(" ");
     b.append(dot.firstChild, nm, lg);
     b.addEventListener("click", () => startSearch("direct", { user: pp.user }));
@@ -1653,7 +1761,7 @@ function renderOnline(r) {
 }
 $("#opt-online").addEventListener("change", (e) => {
   const on = e.target.checked;
-  if (on && !confirm(tr("Show me in Who's online?\n\nOther people in the list will see your username @{0} and can ask you for a chat. You'll see theirs. You can turn this off any time, and it turns off when you log out.", store.get("user") || ""))) { e.target.checked = false; return; }
+  if (on && !confirm(tr("Show me in Who's online?\n\nOther people in the list will see your username @{0} and can ask you for a chat. You'll see theirs. You can turn this off any time, and it turns off when you log out.", plainName(store.get("user"))))) { e.target.checked = false; return; }
   store.set("online", on);
   renderHomeOnline();
   restartListener();
@@ -1665,7 +1773,7 @@ function renderHomeOnline() {
   const on = onlineOn();
   $("#opt-online").checked = on;
   $("[data-online-wrap]").hidden = !on;
-  $("[data-online-me]").textContent = on ? tr("You're listed as @{0}.", store.get("user") || "") : "";
+  $("[data-online-me]").textContent = on ? (GUEST ? tr("You're listed as {0}.", plainName(store.get("user"))) : tr("You're listed as @{0}.", store.get("user") || "")) : "";
 }
 
 // ---------------------------------------------------------------------------
@@ -1696,7 +1804,7 @@ function renderTalked() {
   for (const t of list) {
     const li = document.createElement("li"); li.className = "contact";
     const who = document.createElement("div"); who.className = "who2";
-    const b = document.createElement("b"); b.textContent = "@" + t.user;
+    const b = document.createElement("b"); b.textContent = at(t.user);
     const when = document.createElement("span"); when.textContent = new Date(t.at).toLocaleDateString();
     who.append(b, when);
     const chat = document.createElement("button"); chat.className = "btn primary"; chat.textContent = "Chat";
@@ -1707,6 +1815,8 @@ function renderTalked() {
     });
     const msg = document.createElement("button"); msg.className = "icon-btn"; msg.textContent = "✉"; msg.title = "Leave a message"; msg.setAttribute("aria-label", tr("Leave a message for {0}", "@" + t.user));
     msg.addEventListener("click", () => openCompose("@" + t.user));
+    // Guests can't send or receive offline messages.
+    msg.hidden = GUEST || isGuestName(t.user);
     const del = document.createElement("button"); del.className = "icon-btn"; del.textContent = "✕"; del.title = "Remove"; del.setAttribute("aria-label", "Remove " + t.user);
     del.addEventListener("click", () => { store.set("talked", talkedList().filter((x) => x.user !== t.user)); renderTalked(); if (store.get("keepTalked")) saveVault(); });
     li.append(who, chat, msg, del);
@@ -2031,7 +2141,11 @@ await initI18n().catch(() => {});
   }
 }
 document.documentElement.dataset.ready = "1";
-if (store.get("token")) {
+if (GUEST && store.get("token")) {
+  show("home", { push: false });
+  // If the page was closed, the old guest session ended; refreshMe then starts a new one with the same name.
+  refreshMe();
+} else if (store.get("token")) {
   show("home", { push: false });
   refreshMe();
 } else {
